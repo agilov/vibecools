@@ -100,6 +100,17 @@ export function ProviderOnboarding({
             </button>
           ))}
         </div>
+
+        <p className="dt-picker-request">
+          Missing your favorite harness?{' '}
+          <a
+            href="https://github.com/agilov/vibecools/issues/new?title=Add+ACP+harness+support%3A+&labels=enhancement"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Request it on GitHub
+          </a>
+        </p>
       </section>
     );
   }

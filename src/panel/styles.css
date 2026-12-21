@@ -3871,3 +3871,20 @@ body,
   border-bottom-color: rgba(139, 92, 246, 0.35);
   color: #e9d5ff;
 }
+
+.dt-picker-request {
+  margin: 2px 0 0;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--dt-text-muted, #71717a);
+}
+
+.dt-picker-request a {
+  color: #a78bfa;
+  text-decoration: none;
+}
+
+.dt-picker-request a:hover {
+  color: #c4b5fd;
+  text-decoration: underline;
+}
