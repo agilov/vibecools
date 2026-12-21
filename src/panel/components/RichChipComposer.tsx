@@ -15,6 +15,7 @@ import {
   Crosshair,
   FileCode,
   Folder,
+  Loader2,
   Mic,
   MicOff,
   Paperclip,
@@ -59,6 +60,7 @@ interface RichChipComposerProps {
   availableModes: ModeOption[];
   model: string | null;
   availableModels: ModelOption[];
+  isLoadingModels?: boolean;
   effort?: string | null;
   availableEfforts?: EffortOption[];
   availableCommands: SlashCommandOption[];
@@ -380,6 +382,7 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       availableModes,
       model,
       availableModels,
+      isLoadingModels = false,
       effort,
       availableEfforts = [],
       availableCommands,
@@ -2121,6 +2124,8 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
                     type="button"
                     className="dt-meta-trigger"
                     data-open={modelMenuOpen}
+                    data-loading={isLoadingModels}
+                    disabled={isLoadingModels}
                     onClick={() => {
                       setModelMenuOpen((v) => {
                         const next = !v;
@@ -2134,11 +2139,20 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
                     aria-expanded={modelMenuOpen}
                     aria-label="Select model"
                   >
-                    <span className="dt-meta-primary">{activeModelSplit.base}</span>
-                    {activeEffortDisplay && (
-                      <span className="dt-meta-secondary">{activeEffortDisplay}</span>
+                    {isLoadingModels ? (
+                      <>
+                        <Loader2 size={11} className="dt-spin dt-meta-caret" aria-hidden="true" />
+                        <span className="dt-meta-secondary">Loading models…</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="dt-meta-primary">{activeModelSplit.base}</span>
+                        {activeEffortDisplay && (
+                          <span className="dt-meta-secondary">{activeEffortDisplay}</span>
+                        )}
+                        {isWelcome && <ChevronDown size={12} className="dt-meta-caret" />}
+                      </>
                     )}
-                    {isWelcome && <ChevronDown size={12} className="dt-meta-caret" />}
                   </button>
 
                   {modelMenuOpen && (

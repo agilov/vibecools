@@ -1491,6 +1491,7 @@ export function DevToolsChatApp() {
                 availableModes={availableModes}
                 model={model}
                 availableModels={availableModels}
+                isLoadingModels={status === 'starting'}
                 effort={effort}
                 availableEfforts={availableEfforts}
                 availableCommands={availableCommands}
@@ -1601,6 +1602,7 @@ export function DevToolsChatApp() {
                 availableModes={availableModes}
                 model={model}
                 availableModels={availableModels}
+                isLoadingModels={status === 'starting'}
                 effort={effort}
                 availableEfforts={availableEfforts}
                 availableCommands={availableCommands}
