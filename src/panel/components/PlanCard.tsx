@@ -1,5 +1,5 @@
 import { Check } from 'lucide-react';
-import type { PlanEntry } from '../../../plugin/types';
+import type { PlanEntry } from '../../core/types';
 
 interface PlanCardProps {
   entries: PlanEntry[];

@@ -24,17 +24,17 @@ import {
   Sparkles,
   Square,
 } from 'lucide-react';
-import {
-  API_BASE,
-  type ElementContext,
-  type FileAttachment,
-  type ModeOption,
-  type ModelOption,
-  type ProjectFileMention,
-  type SlashCommandOption,
-  type UsageInfo,
-  type UserMessageSegment,
-} from '../../../plugin/types';
+import type {
+  ElementContext,
+  FileAttachment,
+  ModeOption,
+  ModelOption,
+  ProjectFileMention,
+  SlashCommandOption,
+  UsageInfo,
+  UserMessageSegment,
+} from '../../core/types';
+import { apiFetch } from '../api';
 
 export interface RichChipComposerHandle {
   insertElementsAtCursor: (contexts: ElementContext[]) => void;
@@ -1043,7 +1043,7 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       let cancelled = false;
       const q = mentionMatch.query;
       const timer = setTimeout(() => {
-        fetch(`${API_BASE}/files?q=${encodeURIComponent(q)}`)
+        apiFetch(`/files?q=${encodeURIComponent(q)}`)
           .then((r) => (r.ok ? r.json() : { files: [] }))
           .then((data: { files?: Array<{ path: string; name: string; uri: string }> }) => {
             if (!cancelled) {

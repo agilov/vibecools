@@ -1,0 +1,685 @@
+import {
+  Component,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ErrorInfo,
+  type ReactNode,
+} from 'react';
+import {
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Globe,
+  GripVertical,
+  Lock,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  Server,
+  Trash2,
+  Wrench,
+} from 'lucide-react';
+import { vibecools as initialVibecools, type LoadedVibecool } from 'virtual:vibecools-registry';
+import type { VibecoolMeta } from '../../core/types';
+import { apiFetch } from '../api';
+import {
+  VIBECOOL_UI,
+  type VibecoolContext,
+  type VibecoolDefinition,
+} from '../vibecools-sdk';
+
+interface ToolErrorBoundaryProps {
+  toolId: string;
+  meta: VibecoolMeta;
+  onFixWithAgent: (meta: VibecoolMeta, errorText: string) => void;
+  children: ReactNode;
+}
+
+interface ToolErrorBoundaryState {
+  error: Error | null;
+}
+
+class ToolErrorBoundary extends Component<ToolErrorBoundaryProps, ToolErrorBoundaryState> {
+  state: ToolErrorBoundaryState = { error: null };
+
+  static getDerivedStateFromError(error: Error): ToolErrorBoundaryState {
+    return { error };
+  }
+
+  componentDidUpdate(prevProps: ToolErrorBoundaryProps) {
+    if (prevProps.meta.updatedAt !== this.props.meta.updatedAt && this.state.error) {
+      this.setState({ error: null });
+    }
+  }
+
+  componentDidCatch(_error: Error, _info: ErrorInfo) {
+    // Error is rendered inline with a "Fix with Agent" action
+  }
+
+  render() {
+    if (this.state.error) {
+      const msg = this.state.error.stack || this.state.error.message || String(this.state.error);
+      return (
+        <div className="vc-error-box">
+          <div className="vc-error-head">
+            <AlertTriangle size={13} />
+            <span>Tool crashed</span>
+          </div>
+          <pre className="vc-error-msg">{this.state.error.message}</pre>
+          <div className="vc-error-actions">
+            <button
+              type="button"
+              className="vc-btn"
+              data-variant="default"
+              data-size="sm"
+              onClick={() => this.setState({ error: null })}
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              className="vc-btn"
+              data-variant="primary"
+              data-size="sm"
+              onClick={() => this.props.onFixWithAgent(this.props.meta, msg)}
+            >
+              Fix with Agent
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function createToolContext(meta: VibecoolMeta, expanded: boolean): VibecoolContext {
+  const getHostWindow = (): Window | null => {
+    try {
+      return window.parent && window.parent !== window ? window.parent : null;
+    } catch {
+      return null;
+    }
+  };
+  const getHostDocument = (): Document | null => {
+    try {
+      return getHostWindow()?.document ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const storagePrefix = `__vibecool_${meta.id}__`;
+
+  return {
+    toolId: meta.id,
+    expanded,
+    page: {
+      get window() {
+        return getHostWindow();
+      },
+      get document() {
+        return getHostDocument();
+      },
+      querySelector<T extends Element = Element>(selector: string): T | null {
+        try {
+          return (getHostDocument()?.querySelector(selector) as T | null) ?? null;
+        } catch {
+          return null;
+        }
+      },
+      querySelectorAll<T extends Element = Element>(selector: string): T[] {
+        try {
+          return Array.from(getHostDocument()?.querySelectorAll(selector) ?? []) as T[];
+        } catch {
+          return [];
+        }
+      },
+      reload() {
+        try {
+          getHostWindow()?.location.reload();
+        } catch {
+          // ignore
+        }
+      },
+      emit(eventName: string, detail?: unknown) {
+        try {
+          const w = getHostWindow();
+          if (w) w.dispatchEvent(new CustomEvent(eventName, { detail }));
+        } catch {
+          // ignore
+        }
+      },
+    },
+    server: {
+      async call<T = unknown>(action: string, payload?: unknown): Promise<T> {
+        const res = await apiFetch('/tools/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ toolId: meta.id, action, payload }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          result?: T;
+          error?: string;
+        };
+        if (!res.ok || !data.ok) {
+          throw new Error(data.error || `Server action "${action}" failed (${res.status})`);
+        }
+        return data.result as T;
+      },
+    },
+    storage: {
+      get<T>(key: string, fallback: T): T {
+        try {
+          const raw = localStorage.getItem(storagePrefix + key);
+          return raw !== null ? (JSON.parse(raw) as T) : fallback;
+        } catch {
+          return fallback;
+        }
+      },
+      set<T>(key: string, value: T): void {
+        try {
+          localStorage.setItem(storagePrefix + key, JSON.stringify(value));
+        } catch {
+          // ignore quota errors
+        }
+      },
+    },
+    log(action: string, detail?: unknown) {
+      void apiFetch('/tools/log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ toolId: meta.id, action, payload: detail }),
+      }).catch(() => {});
+    },
+    ui: VIBECOOL_UI,
+  };
+}
+
+function ToolBody({
+  meta,
+  definition,
+  expanded,
+}: {
+  meta: VibecoolMeta;
+  definition: VibecoolDefinition;
+  expanded: boolean;
+}) {
+  const ctx = useMemo(() => createToolContext(meta, expanded), [meta, expanded]);
+  const Render = definition.render;
+  return <Render {...ctx} />;
+}
+
+function ExpandableToolBody({
+  meta,
+  definition,
+  onFixToolError,
+  maxCollapsedPx = 76,
+  initialShowAll = false,
+  onCompactShowAll,
+}: {
+  meta: VibecoolMeta;
+  definition: VibecoolDefinition;
+  onFixToolError: (meta: VibecoolMeta, errorText: string) => void;
+  maxCollapsedPx?: number;
+  initialShowAll?: boolean;
+  onCompactShowAll?: () => void;
+}) {
+  const [showAll, setShowAll] = useState(initialShowAll);
+  const [overflows, setOverflows] = useState(false);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const measure = () => {
+      setOverflows(el.scrollHeight > maxCollapsedPx + 4);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [showAll, meta.updatedAt, maxCollapsedPx]);
+
+  const canExpand = overflows || Boolean(definition.expandable);
+
+  return (
+    <div className="vc-expandable-wrap">
+      <div
+        ref={bodyRef}
+        className="vc-card-body"
+        data-clamped={!showAll && overflows}
+        data-expanded={showAll}
+        style={!showAll && overflows ? { maxHeight: `${maxCollapsedPx}px` } : undefined}
+      >
+        <ToolErrorBoundary toolId={meta.id} meta={meta} onFixWithAgent={onFixToolError}>
+          <ToolBody meta={meta} definition={definition} expanded={showAll} />
+        </ToolErrorBoundary>
+      </div>
+      {canExpand && (
+        <button
+          type="button"
+          className="vc-spoiler-btn"
+          onClick={() => {
+            if (onCompactShowAll) {
+              onCompactShowAll();
+            } else {
+              setShowAll((v) => !v);
+            }
+          }}
+        >
+          <span>{showAll ? 'Show less' : 'Show all'}</span>
+          {showAll ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+        </button>
+      )}
+    </div>
+  );
+}
+interface ToolsPanelProps {
+  onNewTool: () => void;
+  onEditTool: (meta: VibecoolMeta) => void;
+  onFixToolError: (meta: VibecoolMeta, errorText: string) => void;
+  onToolsCountChange?: (count: number) => void;
+}
+
+export function ToolsPanel({
+  onNewTool,
+  onEditTool,
+  onFixToolError,
+  onToolsCountChange,
+}: ToolsPanelProps) {
+  const [items, setItems] = useState<LoadedVibecool[]>(() => initialVibecools);
+  const [order, setOrder] = useState<string[]>([]);
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+  const [openToolIds, setOpenToolIds] = useState<Map<string, boolean>>(() => new Map());
+  const [pendingDelete, setPendingDelete] = useState<LoadedVibecool | null>(null);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+
+  const toggleToolOpen = useCallback((id: string, showAllOnOpen = false) => {
+    setOpenToolIds((prev) => {
+      const next = new Map(prev);
+      if (next.has(id)) next.delete(id);
+      else next.set(id, showAllOnOpen);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    setItems(initialVibecools);
+    apiFetch('/tools')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { order?: string[] } | null) => {
+        if (data && Array.isArray(data.order)) {
+          setOrder(data.order);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const orderedItems = useMemo(() => {
+    if (order.length === 0) return items;
+    const idxMap = new Map(order.map((id, i) => [id, i]));
+    return [...items].sort((a, b) => {
+      const ia = idxMap.has(a.meta.id) ? idxMap.get(a.meta.id)! : Number.MAX_SAFE_INTEGER;
+      const ib = idxMap.has(b.meta.id) ? idxMap.get(b.meta.id)! : Number.MAX_SAFE_INTEGER;
+      if (ia !== ib) return ia - ib;
+      return b.meta.updatedAt - a.meta.updatedAt;
+    });
+  }, [items, order]);
+
+  const commitReorder = useCallback(
+    (sourceId: string, targetId: string) => {
+      if (!sourceId || !targetId || sourceId === targetId) return;
+      const ids = orderedItems.map((i) => i.meta.id);
+      const from = ids.indexOf(sourceId);
+      const to = ids.indexOf(targetId);
+      if (from === -1 || to === -1) return;
+      ids.splice(from, 1);
+      ids.splice(to, 0, sourceId);
+      setOrder(ids);
+      void apiFetch('/tools/order', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ order: ids }),
+      }).catch(() => {});
+    },
+    [orderedItems],
+  );
+
+  useEffect(() => {
+    onToolsCountChange?.(items.length);
+  }, [items.length, onToolsCountChange]);
+
+  const categories = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of items) {
+      const cat = item.definition?.category?.trim();
+      if (cat) set.add(cat);
+    }
+    return Array.from(set).slice(0, 5);
+  }, [items]);
+
+  useEffect(() => {
+    if (selectedCategory !== 'All' && !categories.includes(selectedCategory)) {
+      setSelectedCategory('All');
+    }
+  }, [categories, selectedCategory]);
+
+  useEffect(() => {
+    if (!pendingDelete) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPendingDelete(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDelete]);
+
+  const filteredItems = useMemo(() => {
+    if (selectedCategory === 'All') return orderedItems;
+    return orderedItems.filter((item) => item.definition?.category?.trim() === selectedCategory);
+  }, [orderedItems, selectedCategory]);
+
+  const handleToggleScope = useCallback(async (meta: VibecoolMeta) => {
+    const nextScope = meta.scope === 'local' ? 'shared' : 'local';
+    await apiFetch('/tools/scope', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toolId: meta.id, scope: nextScope }),
+    });
+  }, []);
+
+  const handleConfirmDelete = useCallback(async (meta: VibecoolMeta) => {
+    setPendingDelete(null);
+    await apiFetch('/tools/delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toolId: meta.id }),
+    });
+  }, []);
+
+  return (
+    <div className="vc-panel">
+      <div className="vc-toolbar">
+        <div className="vc-tabs" role="tablist" aria-label="Tool categories">
+          {categories.length >= 2 ? (
+            <>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedCategory === 'All'}
+                className="vc-tab"
+                data-active={selectedCategory === 'All'}
+                onClick={() => setSelectedCategory('All')}
+              >
+                All
+              </button>
+              {categories.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  role="tab"
+                  aria-selected={selectedCategory === cat}
+                  className="vc-tab"
+                  data-active={selectedCategory === cat}
+                  onClick={() => setSelectedCategory(cat)}
+                >
+                  {cat}
+                </button>
+              ))}
+            </>
+          ) : (
+            <span className="vc-toolbar-title">
+              <Wrench size={13} />
+              <span>Project tools</span>
+              {items.length > 0 && <span className="vc-toolbar-count">{items.length}</span>}
+            </span>
+          )}
+        </div>
+
+        <button type="button" className="vc-new-btn" onClick={onNewTool}>
+          <Plus size={13} />
+          <span>New tool</span>
+        </button>
+      </div>
+
+      {filteredItems.length === 0 ? (
+        <div className="vc-empty">
+          <div className="vc-empty-icon">
+            <Wrench size={20} />
+          </div>
+          <h3 className="vc-empty-title">No tools yet</h3>
+          <p className="vc-empty-desc">
+            Ask the agent to build custom dev tools for this project — theme switchers, mock auth
+            states, data seeders, or live page inspectors.
+          </p>
+          <button type="button" className="vc-btn" data-variant="primary" data-size="md" onClick={onNewTool}>
+            <Plus size={13} />
+            <span>Create first tool</span>
+          </button>
+        </div>
+      ) : (
+        <div className="vc-list">
+          {filteredItems.map((item) => {
+            const { meta, definition } = item;
+            if (!definition) {
+              return (
+                <div key={meta.id} className="vc-card">
+                  <div className="vc-card-head">
+                    <span className="vc-card-title">{meta.fileName}</span>
+                    <button
+                      type="button"
+                      className="vc-btn"
+                      data-variant="primary"
+                      data-size="sm"
+                      onClick={() =>
+                        onFixToolError(meta, `Tool file ${meta.clientPath} does not export default defineTool(...)`)
+                      }
+                    >
+                      Fix with Agent
+                    </button>
+                  </div>
+                </div>
+              );
+            }
+
+            const isOpen = openToolIds.has(meta.id);
+            const dragProps = {
+              draggable: true,
+              'data-dragging': draggedId === meta.id,
+              'data-drop-target': dropTargetId === meta.id && draggedId !== meta.id,
+              onDragStart: (e: React.DragEvent) => {
+                setDraggedId(meta.id);
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('text/plain', meta.id);
+              },
+              onDragOver: (e: React.DragEvent) => {
+                if (!draggedId || draggedId === meta.id) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                setDropTargetId(meta.id);
+              },
+              onDragLeave: () => {
+                if (dropTargetId === meta.id) setDropTargetId(null);
+              },
+              onDrop: (e: React.DragEvent) => {
+                e.preventDefault();
+                const src = draggedId || e.dataTransfer.getData('text/plain');
+                setDraggedId(null);
+                setDropTargetId(null);
+                if (src) commitReorder(src, meta.id);
+              },
+              onDragEnd: () => {
+                setDraggedId(null);
+                setDropTargetId(null);
+              },
+            };
+
+            if (!isOpen) {
+              return (
+                <div
+                  key={meta.id}
+                  className="vc-compact-tile"
+                  title={
+                    definition.description
+                      ? `${definition.title} — ${definition.description}`
+                      : definition.title
+                  }
+                  {...dragProps}
+                >
+                  <div className="vc-compact-head">
+                    <span className="vc-compact-head-left">
+                      <span className="vc-drag-handle" aria-hidden="true" title="Drag to reorder">
+                        <GripVertical size={12} />
+                      </span>
+                      <span className="vc-compact-label">{definition.title}</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="vc-icon-btn vc-compact-more"
+                      title={`${definition.title} — show panel & options`}
+                      aria-label={`Show ${definition.title} panel`}
+                      onClick={() => toggleToolOpen(meta.id)}
+                    >
+                      <MoreHorizontal size={13} />
+                    </button>
+                  </div>
+                  <div className="vc-compact-controls">
+                    <ExpandableToolBody
+                      meta={meta}
+                      definition={definition}
+                      onFixToolError={onFixToolError}
+                      maxCollapsedPx={34}
+                      onCompactShowAll={() => toggleToolOpen(meta.id, true)}
+                    />
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div key={meta.id} className="vc-card" {...dragProps}>
+                <div className="vc-card-head">
+                  <div className="vc-card-title-wrap">
+                    <span className="vc-drag-handle" aria-hidden="true" title="Drag to reorder">
+                      <GripVertical size={13} />
+                    </span>
+                    <span className="vc-card-title">{definition.title}</span>
+                    <div className="vc-card-badges">
+                      {meta.hasServer && (
+                        <span className="vc-meta-pill" title={meta.serverPath}>
+                          <Server size={10} />
+                          <span>server</span>
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        className="vc-meta-pill vc-scope-btn"
+                        data-scope={meta.scope}
+                        title={
+                          meta.scope === 'shared'
+                            ? 'Shared (tracked in git) — click to move to .vibecools/local/'
+                            : 'Local (gitignored) — click to move to .vibecools/shared/'
+                        }
+                        onClick={() => void handleToggleScope(meta)}
+                      >
+                        {meta.scope === 'shared' ? <Globe size={10} /> : <Lock size={10} />}
+                        <span>{meta.scope}</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div className="vc-card-actions">
+                    <button
+                      type="button"
+                      className="vc-icon-btn vc-icon-btn-danger"
+                      title="Delete tool"
+                      aria-label="Delete tool"
+                      onClick={() => setPendingDelete(item)}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="vc-icon-btn"
+                      title="Edit with Agent"
+                      aria-label="Edit tool"
+                      onClick={() => onEditTool(meta)}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="vc-icon-btn"
+                      title="Collapse card"
+                      aria-label="Collapse tool"
+                      onClick={() => toggleToolOpen(meta.id)}
+                    >
+                      <ChevronUp size={13} />
+                    </button>
+                  </div>
+                </div>
+
+                {definition.description && (
+                  <p className="vc-card-desc">{definition.description}</p>
+                )}
+
+                <ExpandableToolBody
+                  meta={meta}
+                  definition={definition}
+                  onFixToolError={onFixToolError}
+                  initialShowAll={Boolean(openToolIds.get(meta.id))}
+                />
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {pendingDelete && (
+        <div
+          className="dt-modal-backdrop"
+          role="presentation"
+          onClick={() => setPendingDelete(null)}
+        >
+          <div
+            className="dt-modal-card"
+            role="alertdialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 className="dt-modal-title">Delete tool?</h2>
+            <p className="dt-modal-body">
+              “{pendingDelete.definition?.title || pendingDelete.meta.fileName}” ({pendingDelete.meta.clientPath}
+              {pendingDelete.meta.serverPath ? ` + ${pendingDelete.meta.serverPath}` : ''}) will be
+              deleted from disk.
+            </p>
+            <div className="dt-modal-actions">
+              <button
+                type="button"
+                className="dt-modal-btn dt-modal-btn-cancel"
+                onClick={() => setPendingDelete(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="dt-modal-btn dt-modal-btn-delete"
+                onClick={() => void handleConfirmDelete(pendingDelete.meta)}
+                autoFocus
+              >
+                Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

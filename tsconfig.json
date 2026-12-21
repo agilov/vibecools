@@ -16,5 +16,5 @@
     "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "plugin", "vite.config.ts"]
+  "include": ["src", "playground", ".vibecools/shared", "vite.config.ts"]
 }

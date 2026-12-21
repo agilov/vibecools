@@ -1,4 +1,4 @@
-import { API_BASE, PICKER_CHANNEL_NAME } from './types.ts';
+import { API_BASE, PICKER_CHANNEL_NAME } from '../core/types.ts';
 
 /**
  * Minimal, self-contained host script injected during `vite dev` only:
@@ -12,15 +12,18 @@ import { API_BASE, PICKER_CHANNEL_NAME } from './types.ts';
  * Every entry point and listener is wrapped in `try/catch` so it can never
  * break or interfere with the host application.
  */
-export function getHostPickerScript(): string {
+export function getHostPickerScript(sessionToken: string): string {
   return `
 (() => {
   try {
+    if (window.self !== window.top) return;
     if (window.__VITE_CLAUDE_PICKER_INSTALLED__) return;
     window.__VITE_CLAUDE_PICKER_INSTALLED__ = true;
 
     const CHANNEL_NAME = ${JSON.stringify(PICKER_CHANNEL_NAME)};
-    const STORAGE_KEY = '__vite_vibetools_shell_state_v2__';
+    const SESSION_TOKEN = ${JSON.stringify(sessionToken)};
+    const HOST_ORIGIN = window.location.origin;
+    const STORAGE_KEY = '__vibecools_shell_state_v2__';
     const TAB_ID_KEY = '__vite_vibetools_tab_id__';
     let hostTabId = '';
     try {
@@ -63,13 +66,22 @@ export function getHostPickerScript(): string {
         w,
         h,
         minimized: true,
+        folded: false,
       };
     }
 
     const shellState = loadShellState();
+    if (typeof shellState.folded !== 'boolean') shellState.folded = false;
+    const FOLDED_SIZE = 32;
     let autoCollapsedForPicker = false;
     let shellEl = null;
     let iframeEl = null;
+    let dragBarEl = null;
+    let leftWrapEl = null;
+    let titleGroupEl = null;
+    let headerActionsEl = null;
+    let starWrapEl = null;
+    let foldGlowTimer = null;
 
     function saveShellState() {
       try {
@@ -82,27 +94,85 @@ export function getHostPickerScript(): string {
       const maxH = Math.max(MIN_H, window.innerHeight - 16);
       shellState.w = Math.min(maxW, Math.max(MIN_W, shellState.w));
       shellState.h = Math.min(maxH, Math.max(MIN_H, shellState.h));
-      shellState.x = Math.min(Math.max(8, window.innerWidth - shellState.w - 8), Math.max(8, shellState.x));
-      shellState.y = Math.min(Math.max(8, window.innerHeight - shellState.h - 8), Math.max(8, shellState.y));
+      const effW = shellState.folded ? FOLDED_SIZE : shellState.w;
+      const effH = shellState.folded ? FOLDED_SIZE : shellState.h;
+      shellState.x = Math.min(Math.max(8, window.innerWidth - effW - 8), Math.max(8, shellState.x));
+      shellState.y = Math.min(Math.max(8, window.innerHeight - effH - 8), Math.max(8, shellState.y));
     }
 
     function applyShellGeometry() {
       if (!shellEl) return;
       clampShellState();
+      const isFolded = Boolean(shellState.folded);
       shellEl.style.left = shellState.x + 'px';
       shellEl.style.top = shellState.y + 'px';
-      shellEl.style.width = shellState.w + 'px';
-      shellEl.style.height = shellState.h + 'px';
+      shellEl.style.width = (isFolded ? FOLDED_SIZE : shellState.w) + 'px';
+      shellEl.style.height = (isFolded ? FOLDED_SIZE : shellState.h) + 'px';
+      shellEl.style.borderRadius = isFolded ? '8px' : '12px';
       shellEl.style.display = shellState.minimized ? 'none' : 'flex';
+      if (iframeEl) {
+        iframeEl.style.display = isFolded ? 'none' : 'block';
+      }
+      if (dragBarEl) {
+        dragBarEl.style.height = isFolded ? FOLDED_SIZE + 'px' : '36px';
+        dragBarEl.style.padding = isFolded ? '0' : '0 10px 0 11px';
+        dragBarEl.style.justifyContent = isFolded ? 'center' : 'space-between';
+        dragBarEl.style.borderBottom = isFolded ? 'none' : '1px solid rgba(255, 255, 255, 0.06)';
+        dragBarEl.style.cursor = isFolded ? 'pointer' : 'grab';
+        dragBarEl.title = isFolded ? 'Click to expand Vibecools · Drag to move' : '';
+      }
+      if (leftWrapEl) {
+        leftWrapEl.style.flex = isFolded ? '0 0 auto' : '1';
+        leftWrapEl.style.marginRight = isFolded ? '0' : '8px';
+      }
+      if (titleGroupEl) {
+        titleGroupEl.style.display = isFolded ? 'none' : 'inline-flex';
+      }
+      if (headerActionsEl) {
+        headerActionsEl.style.display = isFolded ? 'none' : 'inline-flex';
+      }
+      if (starWrapEl) {
+        starWrapEl.style.transform = isFolded ? 'translateY(-1px) scale(1.16)' : 'scale(1)';
+        starWrapEl.style.transition = 'transform 180ms ease';
+      }
+      const handles = shellEl.querySelectorAll('[data-vite-claude-picker^="resize-"]');
+      handles.forEach((h) => {
+        h.style.display = isFolded ? 'none' : 'block';
+      });
       saveShellState();
     }
 
-    function findDevToolsDockRect() {
+    function pulseFoldedSquare() {
+      if (!shellEl) return;
+      if (foldGlowTimer) clearTimeout(foldGlowTimer);
+      shellEl.style.transition = 'box-shadow 220ms ease, border-color 220ms ease';
+      shellEl.style.borderColor = 'rgba(167, 139, 250, 0.95)';
+      shellEl.style.boxShadow =
+        '0 0 0 3px rgba(139, 92, 246, 0.28), 0 0 24px rgba(65, 209, 255, 0.42), 0 12px 32px rgba(0, 0, 0, 0.45)';
+      foldGlowTimer = setTimeout(() => {
+        foldGlowTimer = null;
+        if (!shellEl) return;
+        shellEl.style.borderColor = 'rgba(139, 92, 246, 0.4)';
+        shellEl.style.boxShadow = '0 18px 48px rgba(0, 0, 0, 0.38)';
+      }, 950);
+    }
+
+    function setFolded(folded) {
+      const next = Boolean(folded);
+      const wasFolded = Boolean(shellState.folded);
+      shellState.folded = next;
+      applyShellGeometry();
+      if (next && !wasFolded && !shellState.minimized) {
+        pulseFoldedSquare();
+      }
+    }
+
+    function findDevToolsDockTarget() {
       try {
         const isUsable = (r) =>
           r &&
           r.width >= 24 &&
-          r.width <= 460 &&
+          r.width <= 480 &&
           r.height >= 24 &&
           r.height <= 96 &&
           r.bottom > 0 &&
@@ -110,63 +180,63 @@ export function getHostPickerScript(): string {
           r.top < window.innerHeight &&
           r.left < window.innerWidth;
 
-        const scanRoot = (root) => {
-          const all = root.querySelectorAll('*');
-          let best = null;
-          for (const el of all) {
-            if (el.hasAttribute && el.hasAttribute('data-vite-claude-picker')) continue;
-            const cs = getComputedStyle(el);
-            if (cs.position !== 'fixed' || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) {
-              continue;
+        const findInTree = (node) => {
+          if (!node) return null;
+          if (node.nodeType === 1) {
+            if (node.hasAttribute('data-vite-claude-picker')) return null;
+            const tag = node.tagName;
+            if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'LINK' || tag === 'META') return null;
+
+            const cs = getComputedStyle(node);
+            if (cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) <= 0.05) {
+              return null;
             }
-            const r = el.getBoundingClientRect();
-            if (!isUsable(r)) continue;
-            // Prefer the compact floating pill / minimark (smaller area, higher z-index)
-            const area = r.width * r.height;
-            if (!best || area < best.area) {
-              best = { rect: r, area };
+            const r = node.getBoundingClientRect();
+            if (cs.pointerEvents !== 'none' && isUsable(r)) {
+              return { el: node, rect: r };
+            }
+            if (node.shadowRoot) {
+              const inShadow = findInTree(node.shadowRoot);
+              if (inShadow) return inShadow;
             }
           }
-          return best ? best.rect : null;
+
+          const children = node.children || [];
+          for (const child of children) {
+            const found = findInTree(child);
+            if (found) return found;
+          }
+          return null;
         };
 
-        // 1. Check shadow DOM hosts mounted by @vitejs/devtools on html/body
-        const hosts = [
+        const topLevelHosts = [
           ...Array.from(document.documentElement.children),
           ...Array.from(document.body ? document.body.children : []),
         ];
-        for (const host of hosts) {
-          if (host.id === 'root' || host.hasAttribute('data-vite-claude-picker')) continue;
-          if (host.shadowRoot) {
-            const found = scanRoot(host.shadowRoot);
-            if (found) return found;
+        for (const host of topLevelHosts) {
+          if (
+            host === document.head ||
+            host === document.body ||
+            host.id === 'root' ||
+            host.hasAttribute('data-vite-claude-picker')
+          ) {
+            continue;
           }
           const tag = (host.tagName || '').toLowerCase();
-          const idCls = ((host.id || '') + ' ' + (typeof host.className === 'string' ? host.className : '')).toLowerCase();
-          if (tag.includes('devtools') || idCls.includes('devtools') || idCls.includes('dock')) {
-            const r = host.getBoundingClientRect();
-            if (isUsable(r)) return r;
-            const nested = scanRoot(host);
-            if (nested) return nested;
-          }
+          if (tag === 'script' || tag === 'style' || tag === 'link') continue;
+          const found = findInTree(host);
+          if (found) return found;
         }
       } catch {}
 
-      // Fallback: bottom-center where Vite DevTools minimark lives by default
-      return {
-        left: Math.round(window.innerWidth / 2 - 22),
-        top: Math.round(window.innerHeight - 54),
-        width: 44,
-        height: 44,
-        right: Math.round(window.innerWidth / 2 + 22),
-        bottom: Math.round(window.innerHeight - 10),
-      };
+      return null;
     }
 
     function animateMinimizeToDock(fromRect) {
       try {
-        const target = findDevToolsDockRect();
-        if (!target) return;
+        const found = findDevToolsDockTarget();
+        if (!found) return;
+        const { el, rect: target } = found;
 
         const targetCx = target.left + target.width / 2;
         const targetCy = target.top + target.height / 2;
@@ -209,72 +279,36 @@ export function getHostPickerScript(): string {
           }, 270);
         }
 
-        // 2. Luminous highlight ring & expanding pulse right on the DevTools minimark/dock
-        const pad = 4;
-        const isPill = target.height <= 56;
-        const radius = isPill ? '999px' : '14px';
-
+        // 2. Trigger Vite DevTools' own hover state + gentle native glow on the icon itself for ~1s
         setTimeout(() => {
           try {
-            const ring = document.createElement('div');
-            ring.setAttribute('data-vite-claude-picker', 'dock-pulse');
-            Object.assign(ring.style, {
-              position: 'fixed',
-              zIndex: '2147483647',
-              pointerEvents: 'none',
-              left: (target.left - pad) + 'px',
-              top: (target.top - pad) + 'px',
-              width: (target.width + pad * 2) + 'px',
-              height: (target.height + pad * 2) + 'px',
-              borderRadius: radius,
-              border: '2px solid rgba(167, 139, 250, 0.95)',
-              boxShadow: '0 0 0 3px rgba(139, 92, 246, 0.28), 0 0 22px rgba(65, 209, 255, 0.45)',
-              boxSizing: 'border-box',
-              opacity: '0',
-              transform: 'scale(0.92)',
-              transition: 'opacity 180ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
-            });
+            const eventInit = { bubbles: true, cancelable: false, clientX: targetCx, clientY: targetCy };
+            const interactiveTarget = (el.querySelector && el.querySelector('button, [role="button"]')) || el;
 
-            const wave = document.createElement('div');
-            wave.setAttribute('data-vite-claude-picker', 'dock-wave');
-            Object.assign(wave.style, {
-              position: 'fixed',
-              zIndex: '2147483647',
-              pointerEvents: 'none',
-              left: (target.left - pad) + 'px',
-              top: (target.top - pad) + 'px',
-              width: (target.width + pad * 2) + 'px',
-              height: (target.height + pad * 2) + 'px',
-              borderRadius: radius,
-              border: '2px solid rgba(139, 92, 246, 0.75)',
-              boxSizing: 'border-box',
-              opacity: '0.85',
-              transform: 'scale(1)',
-              transition: 'transform 620ms cubic-bezier(0.16, 1, 0.3, 1), opacity 620ms ease',
-            });
+            try {
+              interactiveTarget.dispatchEvent(new PointerEvent('pointerenter', { ...eventInit, bubbles: false }));
+              interactiveTarget.dispatchEvent(new PointerEvent('pointerover', eventInit));
+              interactiveTarget.dispatchEvent(new MouseEvent('mouseenter', { ...eventInit, bubbles: false }));
+              interactiveTarget.dispatchEvent(new MouseEvent('mouseover', eventInit));
+            } catch {}
 
-            document.documentElement.appendChild(wave);
-            document.documentElement.appendChild(ring);
-            void ring.offsetWidth;
-
-            ring.style.opacity = '1';
-            ring.style.transform = 'scale(1.04)';
-            wave.style.transform = 'scale(1.36)';
-            wave.style.opacity = '0';
+            const prevFilter = el.style.filter;
+            const prevTransition = el.style.transition;
+            el.style.transition = (prevTransition ? prevTransition + ', ' : '') + 'filter 220ms ease';
+            el.style.filter = 'drop-shadow(0 0 10px rgba(167, 139, 250, 0.85)) drop-shadow(0 0 18px rgba(65, 209, 255, 0.5))';
 
             setTimeout(() => {
-              ring.style.transform = 'scale(1)';
-            }, 220);
-
-            setTimeout(() => {
-              ring.style.transition = 'opacity 360ms ease';
-              ring.style.opacity = '0';
-            }, 680);
-
-            setTimeout(() => {
-              try { ring.remove(); } catch {}
-              try { wave.remove(); } catch {}
-            }, 1080);
+              try {
+                el.style.filter = prevFilter;
+                interactiveTarget.dispatchEvent(new PointerEvent('pointerleave', { ...eventInit, bubbles: false }));
+                interactiveTarget.dispatchEvent(new PointerEvent('pointerout', eventInit));
+                interactiveTarget.dispatchEvent(new MouseEvent('mouseleave', { ...eventInit, bubbles: false }));
+                interactiveTarget.dispatchEvent(new MouseEvent('mouseout', eventInit));
+                setTimeout(() => {
+                  try { el.style.transition = prevTransition; } catch {}
+                }, 260);
+              } catch {}
+            }, 950);
           } catch {}
         }, 120);
       } catch {}
@@ -310,6 +344,7 @@ export function getHostPickerScript(): string {
 
       // Single unified Vibetools window header (draggable, no grab dots)
       const dragBar = document.createElement('div');
+      dragBarEl = dragBar;
       dragBar.setAttribute('data-vite-claude-picker', 'drag-bar');
       Object.assign(dragBar.style, {
         height: '36px',
@@ -317,7 +352,7 @@ export function getHostPickerScript(): string {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        padding: '0 10px 0 14px',
+        padding: '0 10px 0 11px',
         background: '#111114',
         borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
         color: '#f1f1f5',
@@ -512,9 +547,13 @@ export function getHostPickerScript(): string {
             outline: none;
             transition: background 160ms ease, color 160ms ease, padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
           }
-          .vv-hdr-btn:hover {
+          .vv-hdr-btn:hover,
+          .vv-hdr-btn[data-active='true'] {
             background: rgba(255, 255, 255, 0.09);
             color: #f4f4f8;
+          }
+          .vv-hdr-btn[data-active='true'] {
+            color: #a78bfa;
           }
           .vv-hdr-btn:focus-visible {
             box-shadow: 0 0 0 1.5px rgba(139, 92, 246, 0.8);
@@ -566,21 +605,56 @@ export function getHostPickerScript(): string {
       dragBar.setAttribute('data-dragging', 'false');
 
       const leftWrap = document.createElement('div');
+      leftWrapEl = leftWrap;
       leftWrap.className = 'vv-hdr-left';
       leftWrap.setAttribute('data-vite-claude-picker', 'header-left');
 
-      // Star icon lives outside the title button so it is never included in hover/focus highlight
+      // Vibecools faceted crystal logo icon lives outside the title button
       const starWrap = document.createElement('span');
+      starWrapEl = starWrap;
       starWrap.className = 'vv-hdr-star-wrap';
-      starWrap.innerHTML = \`<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      starWrap.innerHTML = \`<svg width="19" height="19" viewBox="2.5 0.6 19 22.8" fill="none" aria-hidden="true">
         <defs>
-          <linearGradient id="vv-hdr-star" x1="0%" y1="0%" x2="100%" y2="100%">
+          <linearGradient id="vc-outer" x1="4" y1="2" x2="20" y2="22" gradientUnits="userSpaceOnUse">
             <stop offset="0%" stop-color="#41d1ff"/>
-            <stop offset="55%" stop-color="#bd34fe"/>
+            <stop offset="50%" stop-color="#a78bfa"/>
+            <stop offset="100%" stop-color="#7c3aed"/>
+          </linearGradient>
+          <linearGradient id="vc-center" x1="12" y1="2.5" x2="12" y2="15.5" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#f5f3ff"/>
+            <stop offset="45%" stop-color="#7dd3fc"/>
             <stop offset="100%" stop-color="#a78bfa"/>
           </linearGradient>
+          <linearGradient id="vc-left" x1="4.5" y1="8" x2="10" y2="16" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#bae6fd"/>
+            <stop offset="100%" stop-color="#60a5fa"/>
+          </linearGradient>
+          <linearGradient id="vc-right" x1="19.5" y1="8" x2="14" y2="16" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#c4b5fd"/>
+            <stop offset="100%" stop-color="#8b5cf6"/>
+          </linearGradient>
+          <linearGradient id="vc-bot-l" x1="6" y1="13" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#38bdf8"/>
+            <stop offset="100%" stop-color="#4f46e5"/>
+          </linearGradient>
+          <linearGradient id="vc-bot-r" x1="18" y1="13" x2="12" y2="22" gradientUnits="userSpaceOnUse">
+            <stop offset="0%" stop-color="#a78bfa"/>
+            <stop offset="100%" stop-color="#5b21b6"/>
+          </linearGradient>
         </defs>
-        <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" fill="url(#vv-hdr-star)"/>
+        <polygon points="12,1.2 19.8,8.1 19.8,15.9 12,22.8 4.2,15.9 4.2,8.1" fill="url(#vc-outer)"/>
+        <polygon points="12,2.4 5.2,8.5 7.7,13.1" fill="url(#vc-left)" opacity="0.92"/>
+        <polygon points="12,2.4 16.3,13.1 18.8,8.5" fill="url(#vc-right)" opacity="0.95"/>
+        <polygon points="12,2.4 7.7,13.1 12,15.4 16.3,13.1" fill="url(#vc-center)"/>
+        <polygon points="5.2,8.5 5.2,15.4 7.7,13.1" fill="#38bdf8" opacity="0.72"/>
+        <polygon points="18.8,8.5 16.3,13.1 18.8,15.4" fill="#8b5cf6" opacity="0.78"/>
+        <polygon points="7.7,13.1 5.2,15.4 12,21.5 12,15.4" fill="url(#vc-bot-l)"/>
+        <polygon points="16.3,13.1 12,15.4 12,21.5 18.8,15.4" fill="url(#vc-bot-r)"/>
+        <g stroke="#111118" stroke-opacity="0.42" stroke-width="0.65" stroke-linejoin="round" fill="none">
+          <polygon points="12,2.4 18.8,8.5 18.8,15.4 12,21.5 5.2,15.4 5.2,8.5"/>
+          <path d="M12 2.4L7.7 13.1L12 15.4L16.3 13.1L12 2.4Z"/>
+          <path d="M5.2 8.5L7.7 13.1L5.2 15.4M18.8 8.5L16.3 13.1L18.8 15.4M12 15.4V21.5"/>
+        </g>
       </svg>\`;
 
       const threadsBadgeDot = document.createElement('span');
@@ -589,6 +663,7 @@ export function getHostPickerScript(): string {
       starWrap.appendChild(threadsBadgeDot);
 
       const titleGroup = document.createElement('div');
+      titleGroupEl = titleGroup;
       titleGroup.className = 'vv-hdr-title-group';
       titleGroup.setAttribute('data-vite-claude-picker', 'title-group');
       titleGroup.setAttribute('data-mode', 'static');
@@ -601,7 +676,7 @@ export function getHostPickerScript(): string {
 
       const titleTextEl = document.createElement('span');
       titleTextEl.className = 'vv-hdr-title-text';
-      titleTextEl.textContent = 'Vibetools';
+      titleTextEl.textContent = 'Vibecools';
 
       const titleChevron = document.createElement('span');
       titleChevron.className = 'vv-hdr-chevron';
@@ -651,7 +726,7 @@ export function getHostPickerScript(): string {
         if (commit && val) {
           titleTextEl.textContent = val;
           try {
-            iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:rename-thread', title: val }, '*');
+            iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:rename-thread', title: val }, HOST_ORIGIN);
           } catch {}
         }
       };
@@ -683,7 +758,7 @@ export function getHostPickerScript(): string {
       singleDeleteBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         try {
-          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:request-delete-thread' }, '*');
+          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:request-delete-thread' }, HOST_ORIGIN);
         } catch {}
       });
 
@@ -696,7 +771,7 @@ export function getHostPickerScript(): string {
         if (titleGroup.getAttribute('data-mode') !== 'multi') return;
         e.stopPropagation();
         try {
-          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:toggle-threads' }, '*');
+          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:toggle-threads' }, HOST_ORIGIN);
         } catch {}
       });
 
@@ -707,6 +782,7 @@ export function getHostPickerScript(): string {
       leftWrap.appendChild(headerRenameInput);
 
       const headerActions = document.createElement('div');
+      headerActionsEl = headerActions;
       headerActions.className = 'vv-hdr-actions';
       headerActions.setAttribute('data-vite-claude-picker', 'header-actions');
 
@@ -734,6 +810,22 @@ export function getHostPickerScript(): string {
         return { btn, iconWrap };
       };
 
+      const { btn: toolsBtn, iconWrap: toolsIconWrap } = makeHeaderBtn(
+        'tools-btn',
+        'Tools',
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
+      );
+      const toolsDot = document.createElement('span');
+      toolsDot.className = 'vv-hdr-dot';
+      toolsDot.setAttribute('data-vite-claude-picker', 'tools-dot');
+      toolsIconWrap.appendChild(toolsDot);
+      toolsBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        try {
+          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:toggle-tools-view' }, HOST_ORIGIN);
+        } catch {}
+      });
+
       const { btn: newThreadBtn } = makeHeaderBtn(
         'new-thread-btn',
         'New chat',
@@ -743,7 +835,7 @@ export function getHostPickerScript(): string {
       newThreadBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         try {
-          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:new-thread' }, '*');
+          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:new-thread' }, HOST_ORIGIN);
         } catch {}
       });
 
@@ -755,6 +847,17 @@ export function getHostPickerScript(): string {
       minBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         autoCollapsedForPicker = false;
+        setFolded(true);
+      });
+
+      const { btn: closeBtn } = makeHeaderBtn(
+        'close-btn',
+        'Hide',
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
+      );
+      closeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        autoCollapsedForPicker = false;
         setMinimized(true, true);
       });
 
@@ -763,14 +866,23 @@ export function getHostPickerScript(): string {
           if (!e.data || e.data.type !== 'vibetools:threads-badge') return;
           if (iframeEl && e.source !== iframeEl.contentWindow) return;
           const mode = e.data.headerMode || 'static'; // 'static' | 'single' | 'multi'
-          titleGroup.setAttribute('data-mode', mode);
-          titleGroup.setAttribute('data-open', e.data.popoverOpen ? 'true' : 'false');
+          const inTools = Boolean(e.data.toolsViewOpen);
+          titleGroup.setAttribute('data-mode', inTools ? 'static' : mode);
+          titleGroup.setAttribute('data-open', !inTools && e.data.popoverOpen ? 'true' : 'false');
           if (!headerRenameActive) {
-            titleTextEl.textContent = mode !== 'static' && e.data.activeTitle ? e.data.activeTitle : 'Vibetools';
+            titleTextEl.textContent = inTools
+              ? 'Tools'
+              : mode !== 'static' && e.data.activeTitle
+                ? e.data.activeTitle
+                : 'Vibecools';
           }
-          titleChevron.style.display = mode === 'multi' ? 'inline-flex' : 'none';
-          singleActionsWrap.style.display = mode === 'single' ? 'grid' : 'none';
-          newThreadBtn.style.display = e.data.showNewBtn ? 'inline-flex' : 'none';
+          titleChevron.style.display = !inTools && mode === 'multi' ? 'inline-flex' : 'none';
+          singleActionsWrap.style.display = !inTools && mode === 'single' ? 'grid' : 'none';
+          newThreadBtn.style.display = !inTools && e.data.showNewBtn ? 'inline-flex' : 'none';
+          toolsBtn.setAttribute('data-active', inTools ? 'true' : 'false');
+          const toolsLabel = toolsBtn.querySelector('.vv-hdr-btn-label');
+          if (toolsLabel) toolsLabel.textContent = inTools ? 'Chat' : 'Tools';
+          toolsDot.style.display = !inTools && e.data.hasNewTool ? 'block' : 'none';
           if (e.data.waitingCount > 0) {
             threadsBadgeDot.style.display = 'block';
             threadsBadgeDot.style.background = '#f59e0b';
@@ -783,13 +895,62 @@ export function getHostPickerScript(): string {
         } catch {}
       });
 
+      headerActions.appendChild(toolsBtn);
       headerActions.appendChild(newThreadBtn);
       headerActions.appendChild(minBtn);
+      headerActions.appendChild(closeBtn);
 
       dragBar.appendChild(leftWrap);
       dragBar.appendChild(headerActions);
 
-      // Drag behavior
+      // Double-click on header bar folds the window into the 32x32 square tile
+      dragBar.addEventListener('dblclick', (e) => {
+        try {
+          if (shellState.folded) return;
+          const target = e.target;
+          if (target && target.closest && target.closest('button, input')) return;
+          e.preventDefault();
+          autoCollapsedForPicker = false;
+          setFolded(true);
+        } catch {}
+      });
+
+      // Global Cmd+. / Ctrl+. shortcut (uses e.code === 'Period' so it works on RU & EN layouts)
+      window.addEventListener('keydown', (e) => {
+        try {
+          const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+          if (!mod || e.altKey || e.shiftKey || e.code !== 'Period') return;
+          e.preventDefault();
+          autoCollapsedForPicker = false;
+          if (shellState.minimized) {
+            shellState.folded = false;
+            setMinimized(false);
+          } else {
+            setFolded(!shellState.folded);
+          }
+        } catch {}
+      });
+
+      window.addEventListener('message', (e) => {
+        try {
+          if (!e.data || typeof e.data !== 'object') return;
+          if (iframeEl && e.source !== iframeEl.contentWindow) return;
+          if (e.data.type === 'vibetools:fold') {
+            autoCollapsedForPicker = false;
+            if (!shellState.minimized && !shellState.folded) setFolded(true);
+          } else if (e.data.type === 'vibetools:toggle-fold') {
+            autoCollapsedForPicker = false;
+            if (shellState.minimized) {
+              shellState.folded = false;
+              setMinimized(false);
+            } else {
+              setFolded(!shellState.folded);
+            }
+          }
+        } catch {}
+      });
+
+      // Drag behavior (and single-click unfold when folded into 40x40 square tile)
       dragBar.addEventListener('pointerdown', (e) => {
         try {
           if (e.button !== 0) return;
@@ -801,18 +962,28 @@ export function getHostPickerScript(): string {
           const startY = e.clientY;
           const origX = shellState.x;
           const origY = shellState.y;
+          let moved = false;
 
           const onMove = (ev) => {
-            shellState.x = origX + (ev.clientX - startX);
-            shellState.y = origY + (ev.clientY - startY);
-            applyShellGeometry();
+            const dx = ev.clientX - startX;
+            const dy = ev.clientY - startY;
+            if (!moved && Math.hypot(dx, dy) >= 5) moved = true;
+            if (moved) {
+              shellState.x = origX + dx;
+              shellState.y = origY + dy;
+              applyShellGeometry();
+            }
           };
           const onUp = () => {
             dragBar.setAttribute('data-dragging', 'false');
-            dragBar.style.cursor = 'grab';
+            dragBar.style.cursor = shellState.folded ? 'pointer' : 'grab';
             if (iframeEl) iframeEl.style.pointerEvents = 'auto';
             window.removeEventListener('pointermove', onMove, true);
             window.removeEventListener('pointerup', onUp, true);
+            if (!moved && shellState.folded) {
+              autoCollapsedForPicker = false;
+              setFolded(false);
+            }
           };
           window.addEventListener('pointermove', onMove, true);
           window.addEventListener('pointerup', onUp, true);
@@ -1213,7 +1384,7 @@ export function getHostPickerScript(): string {
     function restoreChatIfAutoCollapsed() {
       if (autoCollapsedForPicker) {
         autoCollapsedForPicker = false;
-        setMinimized(false);
+        setFolded(false);
       } else {
         applyShellGeometry();
       }
@@ -1310,10 +1481,10 @@ export function getHostPickerScript(): string {
       activeRequesterId = requesterId || '';
       clearPickedBoxes();
 
-      // Auto-collapse the floating chat so the user has an unobstructed view of the page
-      if (!shellState.minimized) {
+      // Auto-fold the floating chat in place so the user has an unobstructed view of the page
+      if (!shellState.minimized && !shellState.folded) {
         autoCollapsedForPicker = true;
-        setMinimized(true);
+        setFolded(true);
       } else {
         applyShellGeometry();
       }
@@ -1348,12 +1519,18 @@ export function getHostPickerScript(): string {
             restoreChatIfAutoCollapsed();
           } else if (msg.type === 'shell:toggle') {
             autoCollapsedForPicker = false;
-            setMinimized(!shellState.minimized);
+            if (shellState.minimized) {
+              shellState.folded = false;
+              setMinimized(false);
+            } else {
+              setMinimized(true, true);
+            }
           } else if (msg.type === 'shell:minimize') {
             autoCollapsedForPicker = false;
-            setMinimized(true);
+            setMinimized(true, true);
           } else if (msg.type === 'shell:expand') {
             autoCollapsedForPicker = false;
+            shellState.folded = false;
             setMinimized(false);
           }
         } catch {}
@@ -1453,7 +1630,7 @@ export function getHostPickerScript(): string {
             z-index: 2147483647;
             pointer-events: none;
             opacity: 0;
-            transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+            transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
             will-change: transform, opacity;
             display: flex;
             align-items: flex-start;
@@ -1483,7 +1660,7 @@ export function getHostPickerScript(): string {
             background: rgba(65, 209, 255, 0.12);
             box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.2);
             opacity: 0;
-            transition: all 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+            transition: all 0.14s cubic-bezier(0.22, 1, 0.36, 1);
             box-sizing: border-box;
           }
           [data-vite-claude-picker="agent-ripple"] {
@@ -1495,7 +1672,7 @@ export function getHostPickerScript(): string {
             background: rgba(139, 92, 246, 0.28);
             z-index: 2147483647;
             pointer-events: none;
-            animation: vv-click-ripple 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+            animation: vv-click-ripple 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
           }
         \`;
         (document.head || document.documentElement).appendChild(st);
@@ -1529,7 +1706,7 @@ export function getHostPickerScript(): string {
         \`;
         agentCursorTagEl = document.createElement('span');
         agentCursorTagEl.setAttribute('data-vite-claude-picker', 'agent-cursor-tag');
-        agentCursorTagEl.textContent = 'Vibetools';
+        agentCursorTagEl.textContent = 'Vibecools';
         agentCursorEl.appendChild(agentCursorTagEl);
         agentCursorEl.style.transform = 'translate3d(' + agentCursorPos.x + 'px, ' + agentCursorPos.y + 'px, 0)';
         document.documentElement.appendChild(agentCursorEl);
@@ -1544,7 +1721,7 @@ export function getHostPickerScript(): string {
         if (agentCursorEl) agentCursorEl.style.opacity = '0';
         if (agentHoverRingEl) agentHoverRingEl.style.opacity = '0';
         if (agentViewportFrameEl) agentViewportFrameEl.style.opacity = '0';
-      }, 3500);
+      }, 2200);
     }
 
     function dispatchHoverChain(target, x, y) {
@@ -1594,7 +1771,7 @@ export function getHostPickerScript(): string {
       agentHoverRingEl.style.height = rect.height + 6 + 'px';
       agentHoverRingEl.style.opacity = '1';
 
-      await new Promise((r) => setTimeout(r, 420));
+      await new Promise((r) => setTimeout(r, 170));
       dispatchHoverChain(target, x, y);
       scheduleCursorFade();
       return { x, y };
@@ -1706,7 +1883,7 @@ export function getHostPickerScript(): string {
         playClickRipple(pos.x, pos.y);
         const beforeErrors = consoleBuffer.filter((l) => l.level === 'error').length;
         target.click();
-        await new Promise((r) => setTimeout(r, 180));
+        await new Promise((r) => setTimeout(r, 60));
         const newErrors = consoleBuffer.filter((l) => l.level === 'error').slice(beforeErrors);
         return {
           clicked: buildSelector(target),
@@ -1739,7 +1916,7 @@ export function getHostPickerScript(): string {
             throw new Error('Element not found to scroll to: ' + args.scrollToSelector);
           }
           target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          await new Promise((r) => setTimeout(r, 350));
+          await new Promise((r) => setTimeout(r, 140));
           return {
             scrolledTo: buildSelector(target),
             scrollY: Math.round(window.scrollY),
@@ -1759,7 +1936,7 @@ export function getHostPickerScript(): string {
           if (dir === 'top') container.scrollTo({ top: 0, behavior: 'smooth' });
           else if (dir === 'bottom') container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
           else container.scrollBy({ top: dir === 'up' ? -step : step, behavior: 'smooth' });
-          await new Promise((r) => setTimeout(r, 350));
+          await new Promise((r) => setTimeout(r, 140));
           return {
             container: buildSelector(container),
             scrollTop: Math.round(container.scrollTop),
@@ -1773,7 +1950,7 @@ export function getHostPickerScript(): string {
         if (dir === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
         else if (dir === 'bottom') window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
         else window.scrollBy({ top: dir === 'up' ? -step : step, behavior: 'smooth' });
-        await new Promise((r) => setTimeout(r, 350));
+        await new Promise((r) => setTimeout(r, 140));
         return {
           scrollY: Math.round(window.scrollY),
           scrollHeight: document.documentElement.scrollHeight,
@@ -1813,7 +1990,10 @@ export function getHostPickerScript(): string {
       try {
         fetch(API_BASE + '/bridge-meta', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-vibecools-token': SESSION_TOKEN,
+          },
           body: JSON.stringify({
             tabId: hostTabId,
             url: window.location.href,
@@ -1841,6 +2021,7 @@ export function getHostPickerScript(): string {
 
     const bridgeQuery = new URLSearchParams({
       tabId: hostTabId,
+      token: SESSION_TOKEN,
       url: window.location.href,
       title: document.title || '',
       vw: String(window.innerWidth),
@@ -1855,13 +2036,19 @@ export function getHostPickerScript(): string {
           const result = await executeBridgeTool(payload.tool, payload.args || {});
           await fetch(API_BASE + '/bridge-result', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-vibecools-token': SESSION_TOKEN,
+            },
             body: JSON.stringify({ cmdId: payload.cmdId, result }),
           });
         } catch (err) {
           await fetch(API_BASE + '/bridge-result', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+              'Content-Type': 'application/json',
+              'x-vibecools-token': SESSION_TOKEN,
+            },
             body: JSON.stringify({
               cmdId: payload.cmdId,
               error: err instanceof Error ? err.message : String(err),
@@ -1871,7 +2058,7 @@ export function getHostPickerScript(): string {
       } catch {}
     };
   } catch (err) {
-    console.warn('[vite-claude-devtools] host shell/picker init skipped:', err);
+    console.warn('[vibecools] host shell/picker init skipped:', err);
   }
 })();
 `;

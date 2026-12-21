@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
-import type { ChatPart } from '../../../plugin/types';
+import type { ChatPart } from '../../core/types';
 
 interface ActivityGroupProps {
   parts: ChatPart[];

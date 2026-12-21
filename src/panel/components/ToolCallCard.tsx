@@ -1,6 +1,6 @@
 import type { ToolCallMessagePartComponent } from '@assistant-ui/react';
 import { CheckCircle2, Loader2, XCircle } from 'lucide-react';
-import type { ToolDiff } from '../../../plugin/types';
+import type { ToolDiff } from '../../core/types';
 
 function formatPayload(value: unknown): string {
   if (typeof value === 'string') return value;

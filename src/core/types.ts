@@ -153,6 +153,29 @@ export interface SessionSnapshot {
   pendingPermissions: PendingPermission[];
 }
 
+export interface VibecoolMeta {
+  id: string;
+  fileName: string;
+  scope: 'local' | 'shared';
+  /** Workspace-relative path to the client .tool.tsx file */
+  clientPath: string;
+  /** Workspace-relative path to the optional .server.ts file */
+  serverPath?: string;
+  hasServer: boolean;
+  updatedAt: number;
+}
+
+export interface VibecoolHistoryEntry {
+  id: string;
+  toolId: string;
+  action: string;
+  source: 'client' | 'server';
+  payload?: unknown;
+  result?: unknown;
+  error?: string;
+  timestamp: number;
+}
+
 export interface ThreadSummary {
   id: string;
   title: string;
@@ -199,5 +222,5 @@ export type PickerMessage =
   | { type: 'shell:minimize' }
   | { type: 'shell:expand' };
 
-export const PICKER_CHANNEL_NAME = 'vite-claude-devtools:picker';
-export const API_BASE = '/__claude-devtools/api';
+export const PICKER_CHANNEL_NAME = 'vibecools:picker';
+export const API_BASE = '/__vibecools/api';

@@ -300,22 +300,43 @@ function extractToolOutput(
   return { result: diffs.length > 0 ? `Updated ${diffs.length} file(s)` : undefined, diffs };
 }
 
-const DEVTOOLS_SYSTEM_PROMPT = `You are running inside a Vite DevTools floating chat directly on top of the developer's live browser tab.
+const DEVTOOLS_SYSTEM_PROMPT = `You are running inside the Vibecools floating DevTools panel directly on top of the developer's live browser tab.
 A built-in local MCP server named "vite-page" is already connected to this exact live tab (all its tools are auto-approved and drive a visible animated cursor on the page).
 
 Available "vite-page" MCP tools:
-- page_get_state: get live URL, title, viewport, visible text, interactive elements with CSS selectors & React component names, and console error count.
-- page_hover: smoothly glide the visible agent cursor over an element and dispatch hover events.
-- page_click: smoothly glide the visible agent cursor to an element, play click ripple, and click it.
-- page_type: glide to an input/textarea and type text.
-- page_scroll: smoothly scroll the page, a container, or scroll an element into view.
-- page_screenshot: capture a clean PNG screenshot of the page (excluding the chat overlay).
-- page_get_dom: inspect cleaned HTML of a selector or #root.
-- page_get_console_logs: read captured console logs and uncaught errors.
+- page_list_tabs / page_get_state / page_hover / page_click / page_type / page_scroll / page_screenshot / page_get_dom / page_get_console_logs
+- vibecools_list: list all Vibecools dev tools in .vibecools/local and .vibecools/shared.
+- vibecools_get_history: inspect recent Vibecools tool invocations (client & server actions) in this session.
+
+VIBECOOLS DEV TOOLS AUTHORING:
+When the user uses /vibecool-new or asks to create a dev tool/panel widget (e.g. theme switcher, user/subscription switcher, mock data seeder, state inspector) — unless it is ambiguous whether they mean a business-logic entity in their app, in which case ask briefly to clarify — create a Vibecool tool:
+1. Default location: \`.vibecools/local/<slug>.tool.tsx\` (gitignored). Only put in \`.vibecools/shared/\` if the user asks to share/commit it.
+2. If server/Node logic is needed (files, DB, API, env), ALSO create \`.vibecools/<scope>/<slug>.server.ts\` exporting named async functions: \`export async function myAction(payload, { root, env }) { ... }\`.
+3. Client file format:
+\`\`\`tsx
+import { useState } from 'react';
+import { defineTool } from 'virtual:vibecools-sdk';
+
+export default defineTool({
+  id: 'my-slug',
+  title: 'Short Title',
+  description: 'One-line description',
+  category: 'UI', // Keep total categories <= 5 (e.g. UI, Auth, Data, Network, Debug)
+  render(ctx) {
+    // ctx.page: { window, document, querySelector, querySelectorAll, reload, emit }
+    // ctx.server: { call(actionName, payload) } -> invokes .server.ts export
+    // ctx.storage: { get(key, fallback), set(key, value) }
+    // ctx.log(action, detail) -> records usage in session history
+    // ctx.ui: { Button, Toggle, Select, Input, Badge, Row, Stack, Notice, Code }
+    return <ctx.ui.Stack>...</ctx.ui.Stack>;
+  },
+});
+\`\`\`
+4. Always use \`ctx.ui\` components so the tool matches the Vibecools design system, and call \`ctx.log(...)\` on meaningful client actions. Check \`vibecools_list\` first to avoid duplicates.
 
 IMPORTANT RULES:
 1. Whenever the user asks to look at, inspect, hover, click, type, scroll, screenshot, test, or check errors on the page, IMMEDIATELY use the "vite-page" MCP tools (start with page_get_state to discover selectors).
-2. Do NOT waste turns reading source files (view_file, list_dir, grep_search) just to see what is on the page — inspect the live page directly with "vite-page" first. Only read/edit project files when the user asks about code or asks for code changes.
+2. Do NOT waste turns reading source files just to see what is on the page — inspect the live page directly with "vite-page" first.
 3. Do NOT launch external browser_subagent / Chrome tools for the current Vite dev page — always prefer the built-in "vite-page" MCP server.`;
 
 export class AcpSessionManager extends EventEmitter {
@@ -612,7 +633,7 @@ export class AcpSessionManager extends EventEmitter {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
       },
-      clientInfo: { name: 'vite-vibetools', version: '0.1.0' },
+      clientInfo: { name: 'vibecools', version: '0.0.1' },
     });
     const agentCaps = (initRes.agentCapabilities ?? {}) as Record<string, unknown>;
     const sessionCaps = (agentCaps.sessionCapabilities ?? {}) as Record<string, unknown>;
@@ -913,7 +934,7 @@ export class AcpSessionManager extends EventEmitter {
 
     if (kind === 'available_commands_update') {
       const rawCmds = Array.isArray(update.availableCommands) ? update.availableCommands : [];
-      this.availableCommands = rawCmds
+      const acpCmds = rawCmds
         .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object'))
         .map((c) => {
           const inputObj =
@@ -929,6 +950,15 @@ export class AcpSessionManager extends EventEmitter {
           };
         })
         .filter((c) => c.name.length > 0);
+      const builtinVibecoolCmd: SlashCommandOption = {
+        name: 'vibecool-new',
+        description: 'Create a custom Vibecools dev tool in .vibecools/local/ for this project.',
+        inputHint: '<describe what the tool should do>',
+      };
+      this.availableCommands = [
+        builtinVibecoolCmd,
+        ...acpCmds.filter((c) => c.name !== 'vibecool-new'),
+      ];
       this.emitStatus();
       return;
     }
@@ -1077,6 +1107,14 @@ export class AcpSessionManager extends EventEmitter {
       uiAttachments,
     } = buildAgentPrompt(text, contexts, segments, attachments);
     if (promptBlocks.length === 0) return;
+
+    const firstTextBlock = promptBlocks.find(
+      (b) => b.type === 'text' && typeof b.text === 'string',
+    ) as { type: 'text'; text: string } | undefined;
+    if (firstTextBlock && /^\s*\/vibecool-new\b/i.test(firstTextBlock.text)) {
+      const rest = firstTextBlock.text.replace(/^\s*\/vibecool-new\b\s*/i, '').trim();
+      firstTextBlock.text = `Create a new Vibecool dev tool in .vibecools/local/ (with an optional .server.ts sibling if server-side logic is needed) following the Vibecools SDK rules in your system prompt. First check vibecools_list to avoid duplicates.\n\nTool request: ${rest || 'Ask the user what tool they want to create.'}`;
+    }
 
     const userMsg: ChatMessage = {
       id: `user_${randomUUID()}`,

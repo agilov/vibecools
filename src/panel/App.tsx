@@ -22,7 +22,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  API_BASE,
   PICKER_CHANNEL_NAME,
   type ChatMessage,
   type ChatPart,
@@ -39,7 +38,9 @@ import {
   type ThreadSummary,
   type UsageInfo,
   type UserMessageSegment,
-} from '../../plugin/types';
+  type VibecoolMeta,
+} from '../core/types';
+import { apiFetch, apiUrl } from './api';
 import { ActivityGroup } from './components/ActivityGroup';
 import { MarkdownText } from './components/MarkdownText';
 import { PermissionCard } from './components/PermissionCard';
@@ -49,6 +50,7 @@ import {
   type RichChipComposerHandle,
 } from './components/RichChipComposer';
 import { ToolCallCard } from './components/ToolCallCard';
+import { ToolsPanel } from './components/ToolsPanel';
 
 const IS_MAC =
   typeof navigator !== 'undefined' &&
@@ -414,6 +416,8 @@ function formatRelativeTime(ts: number): string {
 }
 
 export function DevToolsChatApp() {
+  const [activeView, setActiveView] = useState<'chat' | 'tools'>('chat');
+  const [hasNewTool, setHasNewTool] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readStoredThreadId());
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [threadsOpen, setThreadsOpen] = useState(false);
@@ -457,8 +461,7 @@ export function DevToolsChatApp() {
   const threadsPopoverRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const query = activeThreadId ? `?threadId=${encodeURIComponent(activeThreadId)}` : '';
-    const es = new EventSource(`${API_BASE}/events${query}`);
+    const es = new EventSource(apiUrl('/events', { threadId: activeThreadId || undefined }));
 
     es.onmessage = (event) => {
       try {
@@ -528,7 +531,7 @@ export function DevToolsChatApp() {
     setEditingThreadId(null);
     const cleaned = title.replace(/\s+/g, ' ').trim();
     if (!cleaned) return;
-    const res = await fetch(`${API_BASE}/threads/rename`, {
+    const res = await apiFetch('/threads/rename', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ threadId, title: cleaned }),
@@ -546,7 +549,7 @@ export function DevToolsChatApp() {
       requestAnimationFrame(() => composerRef.current?.focus());
       return;
     }
-    const res = await fetch(`${API_BASE}/threads`, {
+    const res = await apiFetch('/threads', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -568,7 +571,7 @@ export function DevToolsChatApp() {
 
   const handleDeleteThread = useCallback(async (threadId: string) => {
     setPendingDeleteThread(null);
-    const res = await fetch(`${API_BASE}/threads/delete`, {
+    const res = await apiFetch('/threads/delete', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ threadId }),
@@ -591,9 +594,18 @@ export function DevToolsChatApp() {
   useEffect(() => {
     const onMessage = (e: MessageEvent) => {
       if (!e.data || typeof e.data !== 'object') return;
-      if (e.data.type === 'vibetools:toggle-threads') {
+      if (e.data.type === 'vibetools:toggle-tools-view') {
+        setThreadsOpen(false);
+        setActiveView((prev) => {
+          const next = prev === 'chat' ? 'tools' : 'chat';
+          if (next === 'tools') setHasNewTool(false);
+          return next;
+        });
+      } else if (e.data.type === 'vibetools:toggle-threads') {
+        setActiveView('chat');
         setThreadsOpen((prev) => !prev);
       } else if (e.data.type === 'vibetools:new-thread') {
+        setActiveView('chat');
         void handleCreateThread();
       } else if (e.data.type === 'vibetools:rename-thread' && typeof e.data.title === 'string') {
         if (activeThreadIdRef.current) {
@@ -637,6 +649,21 @@ export function DevToolsChatApp() {
     }
   }, [headerMode, threadsOpen]);
 
+  // Highlight the Tools button when the agent creates/updates a tool while in Chat view
+  useEffect(() => {
+    if (!import.meta.hot) return;
+    const onToolsUpdated = () => {
+      setActiveView((curr) => {
+        if (curr === 'chat') setHasNewTool(true);
+        return curr;
+      });
+    };
+    import.meta.hot.on('vibecools:updated', onToolsUpdated);
+    return () => {
+      import.meta.hot?.off('vibecools:updated', onToolsUpdated);
+    };
+  }, []);
+
   useEffect(() => {
     const otherThreads = threads.filter((t) => t.id !== activeThreadId);
     const runningCount = otherThreads.filter((t) => t.isRunning).length;
@@ -647,7 +674,9 @@ export function DevToolsChatApp() {
           type: 'vibetools:threads-badge',
           headerMode,
           showNewBtn,
-          activeTitle: activeThread?.title || 'Vibetools',
+          toolsViewOpen: activeView === 'tools',
+          hasNewTool,
+          activeTitle: activeThread?.title || 'Vibecools',
           count: threads.length,
           runningCount,
           waitingCount,
@@ -658,7 +687,7 @@ export function DevToolsChatApp() {
     } catch {
       // ignore
     }
-  }, [threads, activeThreadId, activeThread, threadsOpen, headerMode, showNewBtn]);
+  }, [threads, activeThreadId, activeThread, threadsOpen, headerMode, showNewBtn, activeView, hasNewTool]);
 
   // Close threads popover on outside click or Escape
   useEffect(() => {
@@ -701,6 +730,37 @@ export function DevToolsChatApp() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [pendingDeleteThread]);
+
+  // Panel-level fold shortcuts: Cmd+. / Ctrl+. always toggles fold; Esc folds when no popup/modal is open
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (mod && !e.altKey && !e.shiftKey && e.code === 'Period') {
+        e.preventDefault();
+        try {
+          window.parent?.postMessage({ type: 'vibetools:toggle-fold' }, window.location.origin);
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
+      if (e.key === 'Escape' && !e.defaultPrevented && !threadsOpen && !pendingDeleteThread) {
+        // Don't fold if any popover, autocomplete listbox, or confirmation dialog is open
+        const openOverlay = document.querySelector(
+          '[role="menu"], [role="listbox"], [role="alertdialog"]',
+        );
+        if (openOverlay) return;
+        try {
+          window.parent?.postMessage({ type: 'vibetools:fold' }, window.location.origin);
+        } catch {
+          // ignore
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [threadsOpen, pendingDeleteThread]);
 
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
@@ -759,11 +819,11 @@ export function DevToolsChatApp() {
     async (segments: UserMessageSegment[], attachments: FileAttachment[] = []) => {
       setError(null);
       try {
-        window.parent?.postMessage({ type: 'vibetools:claim-active' }, '*');
+        window.parent?.postMessage({ type: 'vibetools:claim-active' }, window.location.origin);
       } catch {
         // Ignore cross-origin parent errors if embedded differently
       }
-      const res = await fetch(`${API_BASE}/send`, {
+      const res = await apiFetch('/send', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -784,7 +844,7 @@ export function DevToolsChatApp() {
 
   const handlePermissionRespond = useCallback(
     async (requestId: string, optionId?: string, cancelled = false) => {
-      await fetch(`${API_BASE}/permission`, {
+      await apiFetch('/permission', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -799,7 +859,7 @@ export function DevToolsChatApp() {
   );
 
   const handleModelChange = useCallback(async (modelId: string) => {
-    await fetch(`${API_BASE}/model`, {
+    await apiFetch('/model', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -810,7 +870,7 @@ export function DevToolsChatApp() {
   }, []);
 
   const handleModeChange = useCallback(async (modeId: string) => {
-    await fetch(`${API_BASE}/mode`, {
+    await apiFetch('/mode', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -834,7 +894,7 @@ export function DevToolsChatApp() {
   );
 
   const handleCancel = useCallback(async () => {
-    await fetch(`${API_BASE}/cancel`, {
+    await apiFetch('/cancel', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ threadId: activeThreadIdRef.current || undefined }),
@@ -842,7 +902,7 @@ export function DevToolsChatApp() {
   }, []);
 
   const handleWarmup = useCallback(() => {
-    void fetch(`${API_BASE}/warmup`, {
+    void apiFetch('/warmup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ threadId: activeThreadIdRef.current || undefined }),
@@ -858,7 +918,7 @@ export function DevToolsChatApp() {
 
   const handleSendNow = useCallback(
     async (segments: UserMessageSegment[]) => {
-      await fetch(`${API_BASE}/cancel`, {
+      await apiFetch('/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ threadId: activeThreadIdRef.current || undefined }),
@@ -927,11 +987,64 @@ export function DevToolsChatApp() {
     onCancel: handleCancel,
   });
 
+  const handleNewTool = useCallback(() => {
+    setActiveView('chat');
+    setHasNewTool(false);
+    requestAnimationFrame(() => {
+      composerRef.current?.loadSegments([{ type: 'text', text: '/vibecool-new ' }]);
+    });
+  }, []);
+
+  const handleEditTool = useCallback(
+    (meta: VibecoolMeta) => {
+      setActiveView('chat');
+      const absBase = cwd.replace(/\/+$/, '');
+      const uri = absBase ? `file://${absBase}/${meta.clientPath}` : `file:///${meta.clientPath}`;
+      requestAnimationFrame(() => {
+        composerRef.current?.loadSegments([
+          {
+            type: 'mention',
+            file: {
+              id: `tool_${Date.now()}`,
+              path: meta.clientPath,
+              name: meta.fileName,
+              uri,
+            },
+          },
+          { type: 'text', text: '' },
+        ]);
+      });
+    },
+    [cwd],
+  );
+
+  const handleFixToolError = useCallback(
+    (meta: VibecoolMeta, errorText: string) => {
+      setActiveView('chat');
+      const absBase = cwd.replace(/\/+$/, '');
+      const uri = absBase ? `file://${absBase}/${meta.clientPath}` : `file:///${meta.clientPath}`;
+      void sendSegments([
+        { type: 'text', text: 'Fix this Vibecool tool crash in ' },
+        {
+          type: 'mention',
+          file: {
+            id: `tool_fix_${Date.now()}`,
+            path: meta.clientPath,
+            name: meta.fileName,
+            uri,
+          },
+        },
+        { type: 'text', text: `:\n\n\`\`\`\n${errorText.slice(0, 1200)}\n\`\`\`` },
+      ]);
+    },
+    [cwd, sendSegments],
+  );
+
   const isEmptySession = messages.length === 0;
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
-      <div className="dt-shell">
+      <div className="dt-shell" data-stage={isEmptySession ? 'welcome' : 'chat'}>
         {threadsOpen && headerMode === 'multi' && (
           <div className="dt-threads-popover" ref={threadsPopoverRef} role="menu">
             <div className="dt-threads-popover-header">
@@ -1110,7 +1223,13 @@ export function DevToolsChatApp() {
           </div>
         )}
 
-        {isEmptySession ? (
+        {activeView === 'tools' ? (
+          <ToolsPanel
+            onNewTool={handleNewTool}
+            onEditTool={handleEditTool}
+            onFixToolError={handleFixToolError}
+          />
+        ) : isEmptySession ? (
           <div className="dt-welcome-stage">
             <div className="dt-welcome-inner">
               <h1 className="dt-welcome-heading">What’s up next?</h1>

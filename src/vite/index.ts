@@ -1,12 +1,12 @@
 /// <reference types="@vitejs/devtools-kit" />
-import { readdirSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Plugin, ViteDevServer } from 'vite';
-import { getHostPickerScript } from './host-picker-script.ts';
-import { VitePageMcpServer } from './page-mcp-server.ts';
-import { ThreadRegistry } from './thread-registry.ts';
+import { VitePageMcpServer } from '../core/page-mcp-server.ts';
+import { createSessionToken, verifyLocalRequest } from '../core/security.ts';
+import { ThreadRegistry } from '../core/thread-registry.ts';
 import {
   API_BASE,
   PICKER_CHANNEL_NAME,
@@ -14,7 +14,19 @@ import {
   type FileAttachment,
   type ServerEvent,
   type UserMessageSegment,
-} from './types.ts';
+} from '../core/types.ts';
+import { VibecoolsManager } from '../core/vibecools-manager.ts';
+import { getHostPickerScript } from './host-script.ts';
+
+export interface VibecoolsPluginOptions {
+  /** Default ACP provider ID (defaults to 'agy') */
+  provider?: string;
+}
+
+const VIRTUAL_SDK_ID = 'virtual:vibecools-sdk';
+const RESOLVED_SDK_ID = '\0virtual:vibecools-sdk';
+const VIRTUAL_REGISTRY_ID = 'virtual:vibecools-registry';
+const RESOLVED_REGISTRY_ID = '\0virtual:vibecools-registry';
 
 async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
   const chunks: Buffer[] = [];
@@ -94,10 +106,13 @@ function sendJson(res: ServerResponse, statusCode: number, data: unknown): void 
   res.end(JSON.stringify(data));
 }
 
-export function claudeDevToolsPlugin(): Plugin {
+export function vibecools(_options: VibecoolsPluginOptions = {}): Plugin {
   let registry: ThreadRegistry | null = null;
   let pageMcp: VitePageMcpServer | null = null;
+  let vibecoolsMgr: VibecoolsManager | null = null;
+  let pluginRootDir = process.cwd();
   let cleanupRegistered = false;
+  const sessionToken = createSessionToken();
 
   const ensureRegistry = (
     cwd: string,
@@ -123,18 +138,43 @@ export function claudeDevToolsPlugin(): Plugin {
   };
 
   return {
-    name: 'vite-plugin-claude-devtools',
+    name: 'vite-plugin-vibecools',
     apply: 'serve',
+
+    configResolved(config) {
+      pluginRootDir = config.root;
+      if (!vibecoolsMgr) {
+        vibecoolsMgr = new VibecoolsManager(config.root);
+      }
+    },
+
+    resolveId(id) {
+      if (id === VIRTUAL_SDK_ID) return RESOLVED_SDK_ID;
+      if (id === VIRTUAL_REGISTRY_ID) return RESOLVED_REGISTRY_ID;
+      return null;
+    },
+
+    load(id) {
+      if (id === RESOLVED_SDK_ID) {
+        const sdkAbs = path.join(pluginRootDir, 'src', 'panel', 'vibecools-sdk.tsx');
+        return `export * from ${JSON.stringify(sdkAbs)};\n`;
+      }
+      if (id === RESOLVED_REGISTRY_ID) {
+        const mgr = vibecoolsMgr ?? new VibecoolsManager(pluginRootDir);
+        return mgr.generateRegistryModuleCode();
+      }
+      return null;
+    },
 
     devtools: {
       setup(ctx) {
         ctx.docks.register({
-          id: 'agent-chat',
-          title: 'Agent Chat (AGY)',
-          icon: 'ph:sparkle-duotone',
+          id: 'vibecools',
+          title: 'Vibecools',
+          icon: '/__vibecools/logo.svg',
           type: 'action',
           action: {
-            importFrom: '/__claude-devtools/dock-action.js',
+            importFrom: '/__vibecools/dock-action.js',
           },
         });
       },
@@ -143,15 +183,22 @@ export function claudeDevToolsPlugin(): Plugin {
     transformIndexHtml: {
       order: 'pre',
       handler(html, ctx) {
-        // Inject the minimal try/catch host shell & DOM picker ONLY on the host app page
+        // Inject the ephemeral session token into the isolated panel HTML
         if (ctx.path.includes('devtools-panel.html')) {
-          return html;
+          return [
+            {
+              tag: 'script',
+              children: `window.__VIBECOOLS_TOKEN__ = ${JSON.stringify(sessionToken)};`,
+              injectTo: 'head-prepend',
+            },
+          ];
         }
+        // Inject the minimal try/catch host shell & DOM picker ONLY on the host app page
         return [
           {
             tag: 'script',
             attrs: { type: 'module', 'data-vite-claude-picker': 'true' },
-            children: getHostPickerScript(),
+            children: getHostPickerScript(sessionToken),
             injectTo: 'body',
           },
         ];
@@ -161,14 +208,47 @@ export function claudeDevToolsPlugin(): Plugin {
     configureServer(server: ViteDevServer) {
       const mcpServer = new VitePageMcpServer();
       pageMcp = mcpServer;
+      const vibecools = vibecoolsMgr ?? new VibecoolsManager(server.config.root);
+      vibecoolsMgr = vibecools;
+      mcpServer.setVibecoolsManager(vibecools);
+
+      // Watch .vibecools/ for newly added/removed/edited tools and push targeted HMR
+      const vibecoolsDir = vibecools.getBaseDir();
+      server.watcher.add(vibecoolsDir);
+      const notifyToolsChanged = (filePath: string) => {
+        if (!filePath.startsWith(vibecoolsDir)) return;
+        const regMod = server.moduleGraph.getModuleById(RESOLVED_REGISTRY_ID);
+        if (regMod) {
+          server.moduleGraph.invalidateModule(regMod);
+          void server.reloadModule(regMod).catch(() => {});
+        }
+        server.ws.send({
+          type: 'custom',
+          event: 'vibecools:updated',
+          data: { tools: vibecools.listTools() },
+        });
+      };
+      server.watcher.on('add', notifyToolsChanged);
+      server.watcher.on('unlink', notifyToolsChanged);
+      server.watcher.on('change', (filePath) => {
+        if (!filePath.startsWith(vibecoolsDir)) return;
+        // Also invalidate SSR module cache for .server.ts edits
+        const ssrMod = server.moduleGraph.getModuleById(filePath);
+        if (ssrMod) server.moduleGraph.invalidateModule(ssrMod);
+        server.ws.send({
+          type: 'custom',
+          event: 'vibecools:updated',
+          data: { tools: vibecools.listTools() },
+        });
+      });
 
       const getMcpUrl = (): string | null => {
         const addr = server.httpServer?.address();
-        if (addr && typeof addr === 'object' && addr.port) {
-          return `http://localhost:${addr.port}/__claude-devtools/mcp`;
-        }
-        const port = server.config.server.port ?? 5173;
-        return `http://localhost:${port}/__claude-devtools/mcp`;
+        const port =
+          addr && typeof addr === 'object' && addr.port
+            ? addr.port
+            : (server.config.server.port ?? 5173);
+        return `http://localhost:${port}/__vibecools/mcp?token=${encodeURIComponent(sessionToken)}`;
       };
 
       const threadRegistry = ensureRegistry(server.config.root, getMcpUrl, mcpServer);
@@ -187,29 +267,45 @@ export function claudeDevToolsPlugin(): Plugin {
           return next();
         }
 
-        if (url === '/__claude-devtools/mcp') {
+        if (url === '/__vibecools/mcp') {
+          if (!verifyLocalRequest(req, sessionToken)) {
+            sendJson(res, 403, { ok: false, error: 'Forbidden' });
+            return;
+          }
           await mcpServer.handleMcpHttpRequest(req, res);
           return;
         }
 
-        if (req.method === 'GET' && url === '/__claude-devtools/dock-action.js') {
+        if (req.method === 'GET' && url === '/__vibecools/logo.svg') {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache');
+          try {
+            res.end(readFileSync(path.join(pluginRootDir, 'assets', 'vibecools-logo.svg'), 'utf8'));
+          } catch {
+            res.statusCode = 404;
+            res.end();
+          }
+          return;
+        }
+
+        if (req.method === 'GET' && url === '/__vibecools/dock-action.js') {
           res.statusCode = 200;
           res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
           res.setHeader('Cache-Control', 'no-cache');
           res.end(`
-export default function toggleAgentChat(ctx) {
+export default function toggleVibecools(ctx) {
   try {
     const ch = new BroadcastChannel(${JSON.stringify(PICKER_CHANNEL_NAME)});
     ch.postMessage({ type: 'shell:toggle' });
     setTimeout(() => ch.close(), 50);
-    // Clear selected state so the next single click always toggles immediately
     setTimeout(() => {
       try {
         ctx?.docks?.switchEntry?.(null);
       } catch {}
     }, 0);
   } catch (err) {
-    console.warn('[vite-claude-devtools] toggle failed:', err);
+    console.warn('[vibecools] toggle failed:', err);
   }
 }
 `);
@@ -218,6 +314,11 @@ export default function toggleAgentChat(ctx) {
 
         if (!url.startsWith(API_BASE)) {
           return next();
+        }
+
+        if (!verifyLocalRequest(req, sessionToken)) {
+          sendJson(res, 403, { ok: false, error: 'Forbidden' });
+          return;
         }
 
         const route = url.slice(API_BASE.length);
@@ -278,6 +379,123 @@ export default function toggleAgentChat(ctx) {
             sendJson(res, 200, { ok: true });
           } catch {
             sendJson(res, 400, { ok: false });
+          }
+          return;
+        }
+
+        if (req.method === 'GET' && route === '/tools') {
+          sendJson(res, 200, {
+            tools: vibecools.listTools(),
+            order: vibecools.getSettings().order,
+            history: vibecools.getHistory(30),
+          });
+          return;
+        }
+
+        if (req.method === 'POST' && route === '/tools/order') {
+          try {
+            const body = await readJsonBody<{ order?: string[] }>(req);
+            if (!Array.isArray(body.order)) {
+              sendJson(res, 400, { ok: false, error: 'Missing order array' });
+              return;
+            }
+            const settings = vibecools.saveOrder(body.order);
+            sendJson(res, 200, { ok: true, order: settings.order });
+          } catch {
+            sendJson(res, 400, { ok: false });
+          }
+          return;
+        }
+
+        if (req.method === 'POST' && route === '/tools/run') {
+          try {
+            const body = await readJsonBody<{
+              toolId?: string;
+              action?: string;
+              payload?: unknown;
+            }>(req);
+            if (!body.toolId || !body.action) {
+              sendJson(res, 400, { ok: false, error: 'Missing toolId or action' });
+              return;
+            }
+            const result = await vibecools.runServerAction(
+              server,
+              body.toolId,
+              body.action,
+              body.payload,
+            );
+            sendJson(res, 200, { ok: true, result });
+          } catch (err) {
+            sendJson(res, 500, {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          return;
+        }
+
+        if (req.method === 'POST' && route === '/tools/log') {
+          try {
+            const body = await readJsonBody<{
+              toolId?: string;
+              action?: string;
+              payload?: unknown;
+            }>(req);
+            if (body.toolId && body.action) {
+              vibecools.recordClientLog(body.toolId, body.action, body.payload);
+            }
+            sendJson(res, 200, { ok: true });
+          } catch {
+            sendJson(res, 400, { ok: false });
+          }
+          return;
+        }
+
+        if (req.method === 'POST' && route === '/tools/scope') {
+          try {
+            const body = await readJsonBody<{
+              toolId?: string;
+              scope?: 'local' | 'shared';
+            }>(req);
+            if (!body.toolId || (body.scope !== 'local' && body.scope !== 'shared')) {
+              sendJson(res, 400, { ok: false, error: 'Invalid toolId or scope' });
+              return;
+            }
+            const moved = vibecools.moveToolScope(body.toolId, body.scope);
+            const regMod = server.moduleGraph.getModuleById(RESOLVED_REGISTRY_ID);
+            if (regMod) {
+              server.moduleGraph.invalidateModule(regMod);
+              void server.reloadModule(regMod).catch(() => {});
+            }
+            sendJson(res, 200, { ok: true, tool: moved, tools: vibecools.listTools() });
+          } catch (err) {
+            sendJson(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+          return;
+        }
+
+        if (req.method === 'POST' && route === '/tools/delete') {
+          try {
+            const body = await readJsonBody<{ toolId?: string }>(req);
+            if (!body.toolId) {
+              sendJson(res, 400, { ok: false, error: 'Missing toolId' });
+              return;
+            }
+            const deleted = vibecools.deleteTool(body.toolId);
+            const regMod = server.moduleGraph.getModuleById(RESOLVED_REGISTRY_ID);
+            if (regMod) {
+              server.moduleGraph.invalidateModule(regMod);
+              void server.reloadModule(regMod).catch(() => {});
+            }
+            sendJson(res, 200, { ok: deleted, tools: vibecools.listTools() });
+          } catch (err) {
+            sendJson(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : String(err),
+            });
           }
           return;
         }

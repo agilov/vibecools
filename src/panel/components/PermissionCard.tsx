@@ -1,5 +1,5 @@
 import { ShieldAlert } from 'lucide-react';
-import type { PendingPermission } from '../../../plugin/types';
+import type { PendingPermission } from '../../core/types';
 
 interface PermissionCardProps {
   permission: PendingPermission;

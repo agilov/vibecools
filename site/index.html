@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vibecools — Living, agent-crafted dev tools for Vite</title>
+    <meta
+      name="description"
+      content="Floating AI chat + hot-reloading project dev tools right inside Vite DevTools. Powered by ACP and built-in live page MCP."
+    />
+    <link rel="icon" type="image/svg+xml" href="./logo.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="page-bg" aria-hidden="true"></div>
+
+    <div class="container">
+      <header class="nav">
+        <a href="/" class="brand">
+          <img src="./logo.svg" alt="Vibecools" />
+          <span>Vibecools</span>
+        </a>
+        <nav class="nav-links">
+          <a href="#features">Features</a>
+          <a href="#authoring">Tool SDK</a>
+          <a href="https://github.com/agilov/vibecools" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
+      </header>
+
+      <main>
+        <section class="hero">
+          <div class="pill">
+            <span class="pill-dot"></span>
+            <span>v0.0.1 Alpha · Vite 8+ · ACP + MCP</span>
+          </div>
+          <h1>Dev tools that grow with your app.</h1>
+          <p class="hero-sub">
+            An isolated AI coding chat &amp; live programmable tool deck floating directly inside
+            Vite DevTools. Ask for a tool, watch it hot-reload into your panel, and share the best
+            ones with your team.
+          </p>
+          <div class="hero-actions">
+            <button type="button" class="install-box fade-frame" id="copy-install">
+              <span class="ff-l"></span><span class="ff-r"></span>
+              <span class="prompt">$</span>
+              <span>pnpm add -D vibecools</span>
+              <span class="copy-hint" id="copy-label">Copy</span>
+            </button>
+            <a
+              class="btn-primary"
+              href="https://github.com/agilov/vibecools"
+              target="_blank"
+              rel="noreferrer"
+            >
+              Star on GitHub →
+            </a>
+          </div>
+
+          <div class="preview-wrap fade-frame">
+            <span class="ff-l"></span><span class="ff-r"></span>
+            <div class="preview-header">
+              <span class="preview-brand">
+                <img src="./logo.svg" alt="" />
+                <span id="preview-title">Tools</span>
+              </span>
+              <div class="preview-tabs">
+                <button type="button" class="preview-tab" data-tab="tools" data-active="true">
+                  Tools
+                </button>
+                <button type="button" class="preview-tab" data-tab="chat" data-active="false">
+                  Agent Chat
+                </button>
+              </div>
+            </div>
+
+            <div class="preview-body" id="pane-tools">
+              <div class="mock-row">
+                <span class="mock-label">Responsive Viewport</span>
+                <div class="mock-btns">
+                  <button type="button" class="mock-btn" data-group="vp" data-active="false">Mobile · 390</button>
+                  <button type="button" class="mock-btn" data-group="vp" data-active="false">Tablet · 768</button>
+                  <button type="button" class="mock-btn" data-group="vp" data-active="true">Desktop</button>
+                </div>
+              </div>
+              <div class="mock-row">
+                <span class="mock-label">Page Theme</span>
+                <div class="mock-btns">
+                  <button type="button" class="mock-btn" data-group="th" data-active="false">Auto</button>
+                  <button type="button" class="mock-btn" data-group="th" data-active="true">Dark</button>
+                  <button type="button" class="mock-btn" data-group="th" data-active="false">Light</button>
+                </div>
+              </div>
+              <div class="mock-row">
+                <span class="mock-label">Billing Plan (server action)</span>
+                <div class="mock-btns">
+                  <button type="button" class="mock-btn" data-group="pl" data-active="false">Free</button>
+                  <button type="button" class="mock-btn" data-group="pl" data-active="true">Pro</button>
+                  <button type="button" class="mock-btn" data-group="pl" data-active="false">Enterprise</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="preview-body" id="pane-chat" hidden>
+              <div class="mock-chat-bubble">
+                /vibecool-new make a tool to switch
+                <span class="mock-chip">@src/auth/plan.ts</span>
+                between Free, Pro and Enterprise and reload the current tab
+              </div>
+              <div class="mock-activity">
+                <span>✦</span>
+                <span>Created .vibecools/local/billing-plan.tool.tsx + .server.ts · 4s</span>
+              </div>
+              <div class="mock-reply">
+                Done — your new <strong>Billing Plan</strong> tool is live in the Tools deck via
+                HMR. Click <code>shared</code> on its card whenever you want to commit it for your
+                team.
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <div class="fade-divider"></div>
+
+        <section id="features">
+          <h2 class="section-title">Built for the way you actually debug</h2>
+          <p class="section-sub">
+            Zero production footprint. Zero headless browser overhead. Just a fast, local-first
+            companion wired straight into Vite.
+          </p>
+
+          <div class="grid">
+            <article class="feature-card fade-frame">
+              <span class="ff-l"></span><span class="ff-r"></span>
+              <div class="feature-tag">.vibecools/</div>
+              <h3>Agent-Crafted Tool Deck</h3>
+              <p>
+                Ask in chat or type <code>/vibecool-new</code>. Tools live in
+                <code>.vibecools/local/</code> (gitignored) or <code>.vibecools/shared/</code>
+                (team-committed) and hot-reload instantly with drag-and-drop ordering.
+              </p>
+            </article>
+
+            <article class="feature-card fade-frame">
+              <span class="ff-l"></span><span class="ff-r"></span>
+              <div class="feature-tag">Built-in MCP</div>
+              <h3>Live Page Control &amp; Cursor</h3>
+              <p>
+                The embedded <code>vite-page</code> MCP lets your agent inspect DOM &amp; console
+                errors, glide a visible cursor, click, scroll, and capture clean screenshots
+                excluding DevTools overlays.
+              </p>
+            </article>
+
+            <article class="feature-card fade-frame">
+              <span class="ff-l"></span><span class="ff-r"></span>
+              <div class="feature-tag">ACP Native</div>
+              <h3>Persistent Multi-Thread Chat</h3>
+              <p>
+                Powered by the Agent Client Protocol with multi-thread sessions that survive server
+                restarts, inline DOM element chips (<code>⌘+Click</code>), <code>@file</code>
+                mentions, <code>/</code> slash autocomplete, and live plan checklists.
+              </p>
+            </article>
+
+            <article class="feature-card fade-frame">
+              <span class="ff-l"></span><span class="ff-r"></span>
+              <div class="feature-tag">Client + Node</div>
+              <h3>Seamless Server Actions</h3>
+              <p>
+                Pair any <code>*.tool.tsx</code> with a sibling <code>*.server.ts</code> to run
+                Node.js scripts, mutate local DBs, or inspect environment state via Vite's
+                <code>ssrLoadModule</code>.
+              </p>
+            </article>
+
+            <article class="feature-card fade-frame">
+              <span class="ff-l"></span><span class="ff-r"></span>
+              <div class="feature-tag">Isolated Shell</div>
+              <h3>Crash-Proof Floating Window</h3>
+              <p>
+                Renders in an isolated iframe outside <code>#root</code>. Fold into a 32×32 crystal
+                with <code>⌘.</code> / <code>Esc</code> / double-click, or hide into Vite DevTools
+                in one click.
+              </p>
+            </article>
+
+            <article class="feature-card fade-frame">
+              <span class="ff-l"></span><span class="ff-r"></span>
+              <div class="feature-tag">Local-First Security</div>
+              <h3>Dev-Only &amp; Token-Protected</h3>
+              <p>
+                Strictly <code>apply: 'serve'</code> (zero production bundle impact) with ephemeral
+                per-server auth tokens, strict localhost Origin checks, and path-traversal guards.
+              </p>
+            </article>
+          </div>
+        </section>
+
+        <div class="fade-divider"></div>
+
+        <section id="authoring">
+          <h2 class="section-title">One clean SDK. Infinite project tools.</h2>
+          <p class="section-sub">
+            Every tool gets direct host page access, server RPC, persistent storage, session usage
+            logging, and a cohesive UI kit.
+          </p>
+
+          <div class="code-frame fade-frame">
+            <span class="ff-l"></span><span class="ff-r"></span>
+            <pre><code><span class="cm">// .vibecools/shared/page-theme.tool.tsx</span>
+<span class="kw">import</span> { <span class="fn">defineTool</span>, <span class="fn">useState</span> } <span class="kw">from</span> <span class="str">'virtual:vibecools-sdk'</span>;
+
+<span class="kw">export default</span> <span class="fn">defineTool</span>({
+  id: <span class="str">'page-theme'</span>,
+  title: <span class="str">'Page Theme'</span>,
+  category: <span class="str">'UI'</span>,
+  <span class="fn">render</span>(ctx) {
+    <span class="kw">const</span> [mode, setMode] = <span class="fn">useState</span>(<span class="str">'dark'</span>);
+    <span class="kw">return</span> (
+      &lt;ctx.ui.Row gap={6}&gt;
+        {[<span class="str">'auto'</span>, <span class="str">'dark'</span>, <span class="str">'light'</span>].map((m) =&gt; (
+          &lt;ctx.ui.Button key={m} variant={mode === m ? <span class="str">'primary'</span> : <span class="str">'default'</span>} onClick={() =&gt; {
+            setMode(m);
+            ctx.page.document!.documentElement.style.colorScheme = m === <span class="str">'auto'</span> ? <span class="str">''</span> : m;
+            ctx.log(<span class="str">'set_theme'</span>, { mode: m });
+          }}&gt;{m}&lt;/ctx.ui.Button&gt;
+        ))}
+      &lt;/ctx.ui.Row&gt;
+    );
+  },
+});</code></pre>
+          </div>
+        </section>
+      </main>
+
+      <div class="fade-divider" style="margin-bottom: 0"></div>
+
+      <footer class="footer">
+        <span>MIT License · Vibecools v0.0.1</span>
+        <div>
+          <a href="https://github.com/agilov/vibecools" target="_blank" rel="noreferrer">GitHub</a>
+          &middot;
+          <a href="https://github.com/agilov/vibecools/blob/main/SECURITY.md" target="_blank" rel="noreferrer">Security</a>
+        </div>
+      </footer>
+    </div>
+
+    <script>
+      const copyBtn = document.getElementById('copy-install');
+      const copyLabel = document.getElementById('copy-label');
+      copyBtn?.addEventListener('click', () => {
+        navigator.clipboard?.writeText('pnpm add -D vibecools');
+        if (copyLabel) {
+          copyLabel.textContent = 'Copied!';
+          setTimeout(() => (copyLabel.textContent = 'Copy'), 1600);
+        }
+      });
+
+      document.querySelectorAll('.preview-tab').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tab = btn.getAttribute('data-tab');
+          document.querySelectorAll('.preview-tab').forEach((b) => b.setAttribute('data-active', String(b === btn)));
+          document.getElementById('pane-tools').hidden = tab !== 'tools';
+          document.getElementById('pane-chat').hidden = tab !== 'chat';
+          document.getElementById('preview-title').textContent = tab === 'tools' ? 'Tools' : 'New Billing Tool';
+        });
+      });
+
+      document.querySelectorAll('.mock-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const g = btn.getAttribute('data-group');
+          document.querySelectorAll(`.mock-btn[data-group="${g}"]`).forEach((b) =>
+            b.setAttribute('data-active', String(b === btn)),
+          );
+        });
+      });
+    </script>
+  </body>
+</html>

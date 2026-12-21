@@ -66,7 +66,7 @@ export class ThreadRegistry extends EventEmitter {
   ) {
     super();
     this.cwd = cwd;
-    this.storePath = path.join(cwd, 'node_modules', '.vite', 'vibetools-threads.json');
+    this.storePath = path.join(cwd, 'node_modules', '.vite', 'vibecools-threads.json');
     this.getBaseMcpUrl = getBaseMcpUrl;
     this.onThreadDisposed = onThreadDisposed;
     this.loadFromDisk();
@@ -182,7 +182,8 @@ export class ThreadRegistry extends EventEmitter {
       () => {
         const base = this.getBaseMcpUrl();
         if (!base) return null;
-        return `${base}?threadId=${encodeURIComponent(id)}`;
+        const sep = base.includes('?') ? '&' : '?';
+        return `${base}${sep}threadId=${encodeURIComponent(id)}`;
       },
       params.restore,
     );

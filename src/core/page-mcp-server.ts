@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { VibecoolsManager } from './vibecools-manager.ts';
 
 interface PendingCommand {
   resolve: (value: unknown) => void;
@@ -192,6 +193,31 @@ const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'vibecools_list',
+    description:
+      'List all Vibecools dev tools currently defined in .vibecools/local and .vibecools/shared (id, scope, clientPath, serverPath). Check this before creating a new tool to avoid duplicates.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'vibecools_get_history',
+    description:
+      'Read recent Vibecools tool invocations (both client actions and server RPC calls with payloads/results/errors) recorded during the current dev session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: {
+          type: 'number',
+          description: 'Maximum number of recent entries to return (default 30).',
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 interface BridgeTabMeta {
@@ -229,6 +255,11 @@ export class VitePageMcpServer {
   private threadBindings = new Map<string, string>();
   private lastFocusedTabId: string | null = null;
   private pending = new Map<string, PendingCommand>();
+  private vibecools?: VibecoolsManager;
+
+  setVibecoolsManager(manager: VibecoolsManager): void {
+    this.vibecools = manager;
+  }
 
   registerBridgeClient(req: IncomingMessage, res: ServerResponse, meta: BridgeTabMeta = {}): void {
     const id = meta.tabId || `tab_${randomUUID().slice(0, 8)}`;
@@ -521,6 +552,33 @@ export class VitePageMcpServer {
                 null,
                 2,
               ),
+            },
+          ],
+        });
+        return;
+      }
+
+      if (toolName === 'vibecools_list') {
+        const tools = this.vibecools ? this.vibecools.listTools() : [];
+        reply({
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ count: tools.length, tools }, null, 2),
+            },
+          ],
+        });
+        return;
+      }
+
+      if (toolName === 'vibecools_get_history') {
+        const limit = typeof toolArgs.limit === 'number' ? toolArgs.limit : 30;
+        const entries = this.vibecools ? this.vibecools.getHistory(limit) : [];
+        reply({
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ count: entries.length, entries }, null, 2),
             },
           ],
         });
