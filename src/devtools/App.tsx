@@ -1,0 +1,1254 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AssistantRuntimeProvider,
+  MessagePrimitive,
+  ThreadPrimitive,
+  useAuiState,
+  useExternalStoreRuntime,
+  type AppendMessage,
+  type ThreadMessageLike,
+} from '@assistant-ui/react';
+import {
+  ArrowRight,
+  Check,
+  ChevronDown,
+  Crosshair,
+  FileCode,
+  FileText,
+  Mic,
+  Music,
+  Pencil,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  API_BASE,
+  PICKER_CHANNEL_NAME,
+  type ChatMessage,
+  type ChatPart,
+  type ElementContext,
+  type FileAttachment,
+  type ModeOption,
+  type ModelOption,
+  type PendingPermission,
+  type PickerMessage,
+  type PlanEntry,
+  type ServerEvent,
+  type SessionStatus,
+  type SlashCommandOption,
+  type ThreadSummary,
+  type UsageInfo,
+  type UserMessageSegment,
+} from '../../plugin/types';
+import { ActivityGroup } from './components/ActivityGroup';
+import { MarkdownText } from './components/MarkdownText';
+import { PermissionCard } from './components/PermissionCard';
+import { PlanCard } from './components/PlanCard';
+import {
+  RichChipComposer,
+  type RichChipComposerHandle,
+} from './components/RichChipComposer';
+import { ToolCallCard } from './components/ToolCallCard';
+
+const IS_MAC =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+const MOD_HINT = IS_MAC ? '⌘+Click' : 'Ctrl+Click';
+
+const EMPTY_CONTEXTS: ElementContext[] = [];
+const EMPTY_ATTACHMENTS: FileAttachment[] = [];
+const EMPTY_PARTS: ChatPart[] = [];
+
+const PART_COMPONENTS = {
+  Text: MarkdownText,
+  Reasoning: ReasoningBlock,
+  tools: {
+    Fallback: ToolCallCard,
+  },
+};
+
+function toThreadMessageLike(msg: ChatMessage): ThreadMessageLike {
+  const content: Exclude<ThreadMessageLike['content'], string> = msg.parts.map((part) => {
+    if (part.type === 'text') {
+      return { type: 'text' as const, text: part.text };
+    }
+    if (part.type === 'reasoning') {
+      return { type: 'reasoning' as const, text: part.text };
+    }
+    return {
+      type: 'tool-call' as const,
+      toolCallId: part.toolCallId,
+      toolName: part.toolName,
+      args: part.args as Record<string, never>,
+      argsText: part.argsText,
+      result: part.result,
+      artifact: part.diffs?.length ? { diffs: part.diffs } : undefined,
+      isError: part.isError,
+    };
+  });
+
+  return {
+    id: msg.id,
+    role: msg.role,
+    createdAt: new Date(msg.createdAt),
+    content: content.length > 0 ? content : [{ type: 'text', text: '' }],
+    status:
+      msg.role === 'assistant'
+        ? msg.status === 'running'
+          ? { type: 'running' }
+          : msg.status === 'error'
+            ? { type: 'incomplete', reason: 'error' }
+            : { type: 'complete', reason: 'stop' }
+        : undefined,
+    metadata: {
+      custom: {
+        contexts: msg.contexts,
+        segments: msg.segments,
+        attachments: msg.attachments,
+        rawParts: msg.parts,
+        plan: msg.plan,
+        startedAt: msg.createdAt,
+        finishedAt: msg.finishedAt,
+      },
+    },
+  };
+}
+
+function formatVoiceDuration(sec: number): string {
+  const s = Math.max(1, Math.round(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+function ReasoningBlock({ text }: { text: string }) {
+  if (!text.trim()) return null;
+  return (
+    <details className="dt-reasoning">
+      <summary className="dt-reasoning-summary">Thinking</summary>
+      <div className="dt-reasoning-body">{text}</div>
+    </details>
+  );
+}
+
+function UserMessage() {
+  const segments = useAuiState(
+    (s) => s.message.metadata?.custom?.segments as UserMessageSegment[] | undefined,
+  );
+  const rawContexts = useAuiState(
+    (s) => s.message.metadata?.custom?.contexts as ElementContext[] | undefined,
+  );
+  const rawAttachments = useAuiState(
+    (s) => s.message.metadata?.custom?.attachments as FileAttachment[] | undefined,
+  );
+  const contexts = rawContexts ?? EMPTY_CONTEXTS;
+  const attachments = rawAttachments ?? EMPTY_ATTACHMENTS;
+
+  return (
+    <MessagePrimitive.Root className="dt-msg dt-msg-user">
+      {attachments.length > 0 && (
+        <div className="dt-msg-attachments">
+          {attachments.map((att) => (
+            <div key={att.id} className="dt-att-chip" title={`${att.name} (${att.mimeType})`}>
+              {att.kind === 'image' && att.data ? (
+                <img
+                  className="dt-att-thumb"
+                  src={`data:${att.mimeType};base64,${att.data}`}
+                  alt={att.name}
+                />
+              ) : att.kind === 'audio' ? (
+                <Music size={12} className="dt-att-icon" />
+              ) : (
+                <FileText size={12} className="dt-att-icon" />
+              )}
+              <span className="dt-att-name">{att.name}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      {segments && segments.length > 0 ? (
+        <div className="dt-msg-bubble dt-msg-bubble-user dt-msg-inline-flow">
+          {segments.map((seg, idx) =>
+            seg.type === 'text' ? (
+              <span key={idx}>{seg.text}</span>
+            ) : seg.type === 'file' ? (
+              <span
+                key={seg.attachment.id + '_' + idx}
+                className={
+                  seg.attachment.kind === 'audio' && typeof seg.attachment.durationSec === 'number'
+                    ? 'dt-msg-inline-chip dt-inline-voice-chip'
+                    : 'dt-msg-inline-chip dt-msg-inline-file-chip'
+                }
+                title={`${seg.attachment.name} (${seg.attachment.mimeType})`}
+              >
+                {seg.attachment.kind === 'image' && seg.attachment.data ? (
+                  <img
+                    className="dt-inline-file-thumb"
+                    src={`data:${seg.attachment.mimeType};base64,${seg.attachment.data}`}
+                    alt={seg.attachment.name}
+                  />
+                ) : seg.attachment.kind === 'audio' && typeof seg.attachment.durationSec === 'number' ? (
+                  <Mic size={11} />
+                ) : seg.attachment.kind === 'audio' ? (
+                  <Music size={11} />
+                ) : (
+                  <FileText size={11} />
+                )}
+                <span>
+                  {seg.attachment.kind === 'audio' && typeof seg.attachment.durationSec === 'number'
+                    ? `Voice · ${formatVoiceDuration(seg.attachment.durationSec)}`
+                    : seg.attachment.name}
+                </span>
+              </span>
+            ) : seg.type === 'mention' ? (
+              <span
+                key={seg.file.id + '_' + idx}
+                className="dt-msg-inline-chip dt-inline-mention-chip"
+                title={seg.file.path}
+              >
+                <FileCode size={11} />
+                <span>@{seg.file.name}</span>
+              </span>
+            ) : (
+              <span
+                key={seg.context.id + '_' + idx}
+                className="dt-msg-inline-chip"
+                title={`${seg.context.selector}\n${seg.context.htmlSnippet}`}
+              >
+                <Crosshair size={11} />
+                <span>
+                  {seg.context.reactComponent
+                    ? `<${seg.context.reactComponent}>`
+                    : `<${seg.context.tagName.toLowerCase()}>`}
+                </span>
+                <code>{seg.context.selector}</code>
+              </span>
+            ),
+          )}
+        </div>
+      ) : (
+        <>
+          {contexts.length > 0 && (
+            <div className="dt-msg-contexts">
+              {contexts.map((ctx) => (
+                <span
+                  key={ctx.id}
+                  className="dt-context-badge"
+                  title={`${ctx.selector}\n${ctx.htmlSnippet}`}
+                >
+                  <Crosshair size={11} />
+                  <span>
+                    {ctx.reactComponent ? `<${ctx.reactComponent}>` : `<${ctx.tagName.toLowerCase()}>`}
+                  </span>
+                  <code>{ctx.selector}</code>
+                </span>
+              ))}
+            </div>
+          )}
+          <div className="dt-msg-bubble dt-msg-bubble-user">
+            <MessagePrimitive.Parts />
+          </div>
+        </>
+      )}
+    </MessagePrimitive.Root>
+  );
+}
+
+type RenderChunk =
+  | { kind: 'text'; index: number }
+  | { kind: 'activity'; indices: number[]; parts: ChatPart[] };
+
+function groupAssistantParts(parts: ChatPart[]): RenderChunk[] {
+  const chunks: RenderChunk[] = [];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    if (part.type === 'text') {
+      if (part.text.trim().length > 0) {
+        chunks.push({ kind: 'text', index: i });
+      }
+    } else {
+      const prev = chunks[chunks.length - 1];
+      if (prev && prev.kind === 'activity') {
+        prev.indices.push(i);
+        prev.parts.push(part);
+      } else {
+        chunks.push({ kind: 'activity', indices: [i], parts: [part] });
+      }
+    }
+  }
+  return chunks;
+}
+
+function AssistantMessage({ status }: { status: SessionStatus }) {
+  const isRunning = useAuiState((s) => s.message.status?.type === 'running');
+  const rawParts = useAuiState(
+    (s) => s.message.metadata?.custom?.rawParts as ChatPart[] | undefined,
+  );
+  const startedAt = useAuiState(
+    (s) => (s.message.metadata?.custom?.startedAt as number | undefined) ?? 0,
+  );
+  const finishedAt = useAuiState(
+    (s) => s.message.metadata?.custom?.finishedAt as number | undefined,
+  );
+  const plan = useAuiState(
+    (s) => s.message.metadata?.custom?.plan as PlanEntry[] | undefined,
+  );
+
+  const parts = rawParts ?? EMPTY_PARTS;
+  const chunks = useMemo(() => groupAssistantParts(parts), [parts]);
+  const hasAnyActivity = chunks.some((c) => c.kind === 'activity');
+  const hasAnyText = chunks.some((c) => c.kind === 'text');
+
+  return (
+    <MessagePrimitive.Root className="dt-msg dt-msg-assistant">
+      <div className="dt-msg-assistant-body">
+        {plan && plan.length > 0 && <PlanCard entries={plan} isRunning={isRunning} />}
+        {chunks.map((chunk, cIdx) => {
+          if (chunk.kind === 'text') {
+            return (
+              <MessagePrimitive.PartByIndex
+                key={`t_${chunk.index}`}
+                index={chunk.index}
+                components={PART_COMPONENTS}
+              />
+            );
+          }
+
+          const isLastChunk = cIdx === chunks.length - 1;
+          return (
+            <ActivityGroup
+              key={`a_${chunk.indices[0]}`}
+              parts={chunk.parts}
+              isRunning={isRunning && isLastChunk}
+              startedAt={startedAt || Date.now()}
+              finishedAt={finishedAt}
+            >
+              {chunk.indices.map((partIdx) => (
+                <MessagePrimitive.PartByIndex
+                  key={`p_${partIdx}`}
+                  index={partIdx}
+                  components={PART_COMPONENTS}
+                />
+              ))}
+            </ActivityGroup>
+          );
+        })}
+
+        {isRunning && !hasAnyActivity && !hasAnyText && !(plan && plan.length > 0) && (
+          <div className="dt-activity-standalone">
+            <span className="dt-activity-dots" aria-hidden="true">
+              <span />
+              <span />
+              <span />
+              <span />
+            </span>
+            <span>
+              {status === 'starting'
+                ? 'Starting agy acp…'
+                : status === 'waiting_permission'
+                  ? 'Waiting for approval…'
+                  : 'Thinking…'}
+            </span>
+          </div>
+        )}
+      </div>
+    </MessagePrimitive.Root>
+  );
+}
+
+interface QueuedMessage {
+  id: string;
+  segments: UserMessageSegment[];
+}
+
+function formatQueuedPreview(segments: UserMessageSegment[]): string {
+  return segments
+    .map((s) => {
+      if (s.type === 'text') return s.text;
+      if (s.type === 'file') return `[${s.attachment.name}]`;
+      if (s.type === 'mention') return `@${s.file.path}`;
+      return `[${s.context.reactComponent ? `<${s.context.reactComponent}>` : s.context.selector}]`;
+    })
+    .join('')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function getQueuedThumbnail(segments: UserMessageSegment[]): { src: string; alt: string } | null {
+  for (const s of segments) {
+    if (s.type === 'file' && s.attachment.kind === 'image' && s.attachment.data) {
+      return {
+        src: `data:${s.attachment.mimeType};base64,${s.attachment.data}`,
+        alt: s.attachment.name,
+      };
+    }
+  }
+  return null;
+}
+
+const THREAD_STORAGE_KEY = '__vibetools_thread_id__';
+
+function readStoredThreadId(): string | null {
+  try {
+    return sessionStorage.getItem(THREAD_STORAGE_KEY) || null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredThreadId(id: string | null): void {
+  try {
+    if (id) sessionStorage.setItem(THREAD_STORAGE_KEY, id);
+    else sessionStorage.removeItem(THREAD_STORAGE_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function formatRelativeTime(ts: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 45) return 'now';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
+  return `${Math.floor(hrs / 24)}d`;
+}
+
+export function DevToolsChatApp() {
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readStoredThreadId());
+  const [threads, setThreads] = useState<ThreadSummary[]>([]);
+  const [threadsOpen, setThreadsOpen] = useState(false);
+  const [pendingDeleteThread, setPendingDeleteThread] = useState<ThreadSummary | null>(null);
+  const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState('');
+
+  const [providerId, setProviderId] = useState('agy');
+  const [cwd, setCwd] = useState('');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
+  const [status, setStatus] = useState<SessionStatus>('idle');
+  const [isRunning, setIsRunning] = useState(false);
+  const [model, setModel] = useState<string | null>(null);
+  const [availableModels, setAvailableModels] = useState<ModelOption[]>([]);
+  const [mode, setMode] = useState<string>('auto');
+  const [availableModes, setAvailableModes] = useState<ModeOption[]>([]);
+  const [availableCommands, setAvailableCommands] = useState<SlashCommandOption[]>([]);
+  const [usage, setUsage] = useState<UsageInfo | null>(null);
+  const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+
+  const requesterIdRef = useRef<string>(
+    `frame_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+  );
+  const tabIdRef = useRef<string | undefined>(
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('tabId') || undefined
+      : undefined,
+  );
+  const activeThreadIdRef = useRef<string | null>(activeThreadId);
+  activeThreadIdRef.current = activeThreadId;
+  const messagesCountRef = useRef<number>(messages.length);
+  messagesCountRef.current = messages.length;
+  const isRunningRef = useRef<boolean>(isRunning);
+  isRunningRef.current = isRunning;
+
+  const composerRef = useRef<RichChipComposerHandle | null>(null);
+  const channelRef = useRef<BroadcastChannel | null>(null);
+  const threadsPopoverRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const query = activeThreadId ? `?threadId=${encodeURIComponent(activeThreadId)}` : '';
+    const es = new EventSource(`${API_BASE}/events${query}`);
+
+    es.onmessage = (event) => {
+      try {
+        const parsed = JSON.parse(event.data) as ServerEvent;
+        if (parsed.type === 'threads') {
+          setThreads(parsed.data.threads);
+          if (parsed.data.activeThreadId && parsed.data.activeThreadId !== activeThreadIdRef.current) {
+            writeStoredThreadId(parsed.data.activeThreadId);
+            setActiveThreadId(parsed.data.activeThreadId);
+          }
+        } else if (parsed.type === 'snapshot') {
+          setProviderId(parsed.data.providerId);
+          setCwd(parsed.data.cwd);
+          setMessages(parsed.data.messages);
+          setStatus(parsed.data.status);
+          setIsRunning(parsed.data.isRunning);
+          setModel(parsed.data.model);
+          setAvailableModels(parsed.data.availableModels);
+          setMode(parsed.data.mode);
+          setAvailableModes(parsed.data.availableModes);
+          setAvailableCommands(parsed.data.availableCommands);
+          setUsage(parsed.data.usage);
+          setPendingPermissions(parsed.data.pendingPermissions);
+          setError(parsed.data.error);
+        } else if (parsed.type === 'message_upsert') {
+          setMessages((prev) => {
+            const idx = prev.findIndex((m) => m.id === parsed.data.id);
+            if (idx === -1) return [...prev, parsed.data];
+            const next = [...prev];
+            next[idx] = parsed.data;
+            return next;
+          });
+        } else if (parsed.type === 'status') {
+          setProviderId(parsed.data.providerId);
+          setCwd(parsed.data.cwd);
+          setStatus(parsed.data.status);
+          setIsRunning(parsed.data.isRunning);
+          setModel(parsed.data.model);
+          setAvailableModels(parsed.data.availableModels);
+          setMode(parsed.data.mode);
+          setAvailableModes(parsed.data.availableModes);
+          setAvailableCommands(parsed.data.availableCommands);
+          setUsage(parsed.data.usage);
+          setPendingPermissions(parsed.data.pendingPermissions);
+          setError(parsed.data.error);
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    };
+
+    return () => {
+      es.close();
+    };
+  }, [activeThreadId]);
+
+  const handleSelectThread = useCallback((threadId: string) => {
+    writeStoredThreadId(threadId);
+    setActiveThreadId(threadId);
+    setQueuedMessages([]);
+    setEditingThreadId(null);
+    setThreadsOpen(false);
+    requestAnimationFrame(() => composerRef.current?.focus());
+  }, []);
+
+  const handleRenameThread = useCallback(async (threadId: string, title: string) => {
+    setEditingThreadId(null);
+    const cleaned = title.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return;
+    const res = await fetch(`${API_BASE}/threads/rename`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ threadId, title: cleaned }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { threads?: ThreadSummary[] };
+      if (data.threads) setThreads(data.threads);
+    }
+  }, []);
+
+  const handleCreateThread = useCallback(async () => {
+    setThreadsOpen(false);
+    // If already on a clean empty idle thread, just focus the composer
+    if (messagesCountRef.current === 0 && !isRunningRef.current && activeThreadIdRef.current) {
+      requestAnimationFrame(() => composerRef.current?.focus());
+      return;
+    }
+    const res = await fetch(`${API_BASE}/threads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        fromThreadId: activeThreadIdRef.current || undefined,
+        tabId: tabIdRef.current,
+      }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { threadId?: string; threads?: ThreadSummary[] };
+      if (data.threads) setThreads(data.threads);
+      if (data.threadId) {
+        writeStoredThreadId(data.threadId);
+        setActiveThreadId(data.threadId);
+        setQueuedMessages([]);
+        requestAnimationFrame(() => composerRef.current?.focus());
+      }
+    }
+  }, []);
+
+  const handleDeleteThread = useCallback(async (threadId: string) => {
+    setPendingDeleteThread(null);
+    const res = await fetch(`${API_BASE}/threads/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ threadId }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { nextThreadId?: string; threads?: ThreadSummary[] };
+      if (data.threads) {
+        setThreads(data.threads);
+        if (data.threads.length <= 1) setThreadsOpen(false);
+      }
+      if (threadId === activeThreadIdRef.current && data.nextThreadId) {
+        writeStoredThreadId(data.nextThreadId);
+        setActiveThreadId(data.nextThreadId);
+        setQueuedMessages([]);
+      }
+    }
+  }, []);
+
+  // Listen to header buttons in the parent floating shell
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (!e.data || typeof e.data !== 'object') return;
+      if (e.data.type === 'vibetools:toggle-threads') {
+        setThreadsOpen((prev) => !prev);
+      } else if (e.data.type === 'vibetools:new-thread') {
+        void handleCreateThread();
+      } else if (e.data.type === 'vibetools:rename-thread' && typeof e.data.title === 'string') {
+        if (activeThreadIdRef.current) {
+          void handleRenameThread(activeThreadIdRef.current, e.data.title);
+        }
+      } else if (e.data.type === 'vibetools:request-delete-thread') {
+        setThreadsOpen(false);
+        const current = threads.find((t) => t.id === activeThreadIdRef.current) ?? null;
+        if (current) setPendingDeleteThread(current);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [handleCreateThread, handleRenameThread, threads]);
+
+  // Sync title, mode, status badge & visibility back to parent floating window header
+  const activeThread = useMemo(
+    () => threads.find((t) => t.id === activeThreadId) ?? null,
+    [threads, activeThreadId],
+  );
+  const headerMode: 'static' | 'single' | 'multi' = useMemo(() => {
+    if (threads.length > 1) return 'multi';
+    if (threads.length === 1 && (threads[0].messageCount > 0 || threads[0].isRunning)) {
+      return 'single';
+    }
+    return 'static';
+  }, [threads]);
+  const showNewBtn = messages.length > 0 || isRunning;
+
+  // Ordered list with active session always pinned at the very top
+  const orderedThreads = useMemo(() => {
+    if (!activeThreadId) return threads;
+    const active = threads.find((t) => t.id === activeThreadId);
+    const rest = threads.filter((t) => t.id !== activeThreadId);
+    return active ? [active, ...rest] : threads;
+  }, [threads, activeThreadId]);
+
+  useEffect(() => {
+    if (headerMode !== 'multi' && threadsOpen) {
+      setThreadsOpen(false);
+    }
+  }, [headerMode, threadsOpen]);
+
+  useEffect(() => {
+    const otherThreads = threads.filter((t) => t.id !== activeThreadId);
+    const runningCount = otherThreads.filter((t) => t.isRunning).length;
+    const waitingCount = otherThreads.filter((t) => t.pendingPermissionCount > 0).length;
+    try {
+      window.parent?.postMessage(
+        {
+          type: 'vibetools:threads-badge',
+          headerMode,
+          showNewBtn,
+          activeTitle: activeThread?.title || 'Vibetools',
+          count: threads.length,
+          runningCount,
+          waitingCount,
+          popoverOpen: threadsOpen,
+        },
+        '*',
+      );
+    } catch {
+      // ignore
+    }
+  }, [threads, activeThreadId, activeThread, threadsOpen, headerMode, showNewBtn]);
+
+  // Close threads popover on outside click or Escape
+  useEffect(() => {
+    if (!threadsOpen) {
+      setEditingThreadId(null);
+      return;
+    }
+    const onPointerDown = (e: PointerEvent) => {
+      if (threadsPopoverRef.current && !threadsPopoverRef.current.contains(e.target as Node)) {
+        setThreadsOpen(false);
+        setEditingThreadId(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (editingThreadId) {
+          setEditingThreadId(null);
+        } else {
+          setThreadsOpen(false);
+        }
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [threadsOpen, editingThreadId]);
+
+  // Close delete confirmation modal on Escape
+  useEffect(() => {
+    if (!pendingDeleteThread) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPendingDeleteThread(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDeleteThread]);
+
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel(PICKER_CHANNEL_NAME);
+    channelRef.current = ch;
+
+    ch.onmessage = (event: MessageEvent<PickerMessage>) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.type === 'picker:picked' && msg.requesterId === requesterIdRef.current) {
+        setPicking(false);
+        requestAnimationFrame(() => {
+          composerRef.current?.insertElementsAtCursor(msg.contexts);
+        });
+      } else if (msg.type === 'picker:cancelled' && msg.requesterId === requesterIdRef.current) {
+        setPicking(false);
+        requestAnimationFrame(() => {
+          composerRef.current?.focus();
+        });
+      }
+    };
+
+    return () => {
+      ch.postMessage({
+        type: 'picker:stop',
+        requesterId: requesterIdRef.current,
+      } satisfies PickerMessage);
+      ch.close();
+      channelRef.current = null;
+    };
+  }, []);
+
+  const togglePicker = useCallback(() => {
+    const ch = channelRef.current;
+    if (!ch) return;
+    setPicking((prev) => {
+      const next = !prev;
+      ch.postMessage(
+        next
+          ? ({
+              type: 'picker:start',
+              requesterId: requesterIdRef.current,
+              tabId: tabIdRef.current,
+            } satisfies PickerMessage)
+          : ({
+              type: 'picker:stop',
+              requesterId: requesterIdRef.current,
+              tabId: tabIdRef.current,
+            } satisfies PickerMessage),
+      );
+      return next;
+    });
+  }, []);
+
+  const sendSegments = useCallback(
+    async (segments: UserMessageSegment[], attachments: FileAttachment[] = []) => {
+      setError(null);
+      try {
+        window.parent?.postMessage({ type: 'vibetools:claim-active' }, '*');
+      } catch {
+        // Ignore cross-origin parent errors if embedded differently
+      }
+      const res = await fetch(`${API_BASE}/send`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          threadId: activeThreadIdRef.current || undefined,
+          segments,
+          attachments,
+          tabId: tabIdRef.current,
+        }),
+      });
+
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(data.error || `Request failed (${res.status})`);
+      }
+    },
+    [],
+  );
+
+  const handlePermissionRespond = useCallback(
+    async (requestId: string, optionId?: string, cancelled = false) => {
+      await fetch(`${API_BASE}/permission`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          threadId: activeThreadIdRef.current || undefined,
+          requestId,
+          optionId,
+          cancelled,
+        }),
+      });
+    },
+    [],
+  );
+
+  const handleModelChange = useCallback(async (modelId: string) => {
+    await fetch(`${API_BASE}/model`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        threadId: activeThreadIdRef.current || undefined,
+        modelId,
+      }),
+    });
+  }, []);
+
+  const handleModeChange = useCallback(async (modeId: string) => {
+    await fetch(`${API_BASE}/mode`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        threadId: activeThreadIdRef.current || undefined,
+        modeId,
+      }),
+    });
+  }, []);
+
+  const handleNew = useCallback(
+    async (message: AppendMessage) => {
+      const text = message.content
+        .filter((p): p is { type: 'text'; text: string } => p.type === 'text')
+        .map((p) => p.text)
+        .join('\n')
+        .trim();
+      if (!text) return;
+      await sendSegments([{ type: 'text', text }]);
+    },
+    [sendSegments],
+  );
+
+  const handleCancel = useCallback(async () => {
+    await fetch(`${API_BASE}/cancel`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ threadId: activeThreadIdRef.current || undefined }),
+    });
+  }, []);
+
+  const handleWarmup = useCallback(() => {
+    void fetch(`${API_BASE}/warmup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ threadId: activeThreadIdRef.current || undefined }),
+    }).catch(() => {});
+  }, []);
+
+  const handleQueue = useCallback((segments: UserMessageSegment[]) => {
+    setQueuedMessages((prev) => [
+      ...prev,
+      { id: `q_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`, segments },
+    ]);
+  }, []);
+
+  const handleSendNow = useCallback(
+    async (segments: UserMessageSegment[]) => {
+      await fetch(`${API_BASE}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ threadId: activeThreadIdRef.current || undefined }),
+      });
+      // Brief pause for ACP cancel to settle before starting next prompt
+      await new Promise((r) => setTimeout(r, 120));
+      await sendSegments(segments, []);
+    },
+    [sendSegments],
+  );
+
+  const handleQueuedSendNow = useCallback(
+    async (id: string) => {
+      const item = queuedMessages.find((q) => q.id === id);
+      if (!item) return;
+      setQueuedMessages((prev) => prev.filter((q) => q.id !== id));
+      await handleSendNow(item.segments);
+    },
+    [queuedMessages, handleSendNow],
+  );
+
+  const handleQueuedEdit = useCallback(
+    (id: string) => {
+      const item = queuedMessages.find((q) => q.id === id);
+      if (!item) return;
+      setQueuedMessages((prev) => prev.filter((q) => q.id !== id));
+      requestAnimationFrame(() => {
+        composerRef.current?.loadSegments(item.segments);
+      });
+    },
+    [queuedMessages],
+  );
+
+  const handleQueuedDelete = useCallback((id: string) => {
+    setQueuedMessages((prev) => prev.filter((q) => q.id !== id));
+  }, []);
+
+  // Automatically dispatch the next queued message when the current turn finishes
+  const prevRunningRef = useRef(false);
+  useEffect(() => {
+    const wasRunning = prevRunningRef.current;
+    prevRunningRef.current = isRunning;
+
+    if (wasRunning && !isRunning && queuedMessages.length > 0) {
+      const [next, ...rest] = queuedMessages;
+      setQueuedMessages(rest);
+      void sendSegments(next.segments, []);
+    }
+  }, [isRunning, queuedMessages, sendSegments]);
+
+  const AssistantMessageWithStatus = useCallback(
+    () => <AssistantMessage status={status} />,
+    [status],
+  );
+
+  const convertedMessages = useMemo(
+    () => messages.map(toThreadMessageLike),
+    [messages],
+  );
+
+  const runtime = useExternalStoreRuntime({
+    messages: convertedMessages,
+    isRunning,
+    convertMessage: (m) => m,
+    onNew: handleNew,
+    onCancel: handleCancel,
+  });
+
+  const isEmptySession = messages.length === 0;
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <div className="dt-shell">
+        {threadsOpen && headerMode === 'multi' && (
+          <div className="dt-threads-popover" ref={threadsPopoverRef} role="menu">
+            <div className="dt-threads-popover-header">
+              <span>Conversations</span>
+            </div>
+            <div className="dt-threads-list">
+              {orderedThreads.map((t) => {
+                const isSelected = t.id === activeThreadId;
+                const isEditing = editingThreadId === t.id;
+                return (
+                  <div
+                    key={t.id}
+                    className="dt-thread-row"
+                    data-active={isSelected}
+                    data-editing={isEditing}
+                    role="menuitem"
+                    tabIndex={0}
+                    onClick={() => {
+                      if (isEditing) return;
+                      handleSelectThread(t.id);
+                    }}
+                    onKeyDown={(e) => {
+                      if (isEditing) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleSelectThread(t.id);
+                      }
+                    }}
+                  >
+                    <span className="dt-thread-status" aria-hidden="true">
+                      {t.pendingPermissionCount > 0 ? (
+                        <span className="dt-thread-dot dt-thread-dot-warn" />
+                      ) : t.isRunning ? (
+                        <span className="dt-thread-dot dt-thread-dot-running" />
+                      ) : isSelected ? (
+                        <Check size={12} className="dt-thread-check" />
+                      ) : (
+                        <span className="dt-thread-dot" />
+                      )}
+                    </span>
+                    <div className="dt-thread-main">
+                      {isEditing ? (
+                        <form
+                          className="dt-thread-inline-rename"
+                          onClick={(e) => e.stopPropagation()}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            void handleRenameThread(t.id, editingTitle);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            className="dt-thread-rename-input"
+                            value={editingTitle}
+                            onChange={(e) => setEditingTitle(e.target.value)}
+                            onBlur={() => void handleRenameThread(t.id, editingTitle)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setEditingThreadId(null);
+                              }
+                            }}
+                            maxLength={80}
+                            autoFocus
+                          />
+                        </form>
+                      ) : (
+                        <>
+                          <span className="dt-thread-title" title={t.title}>
+                            {t.title}
+                          </span>
+                          <span className="dt-thread-meta">
+                            {t.isRunning
+                              ? 'Running…'
+                              : t.pendingPermissionCount > 0
+                                ? 'Needs approval'
+                                : t.messageCount === 0
+                                  ? 'Empty'
+                                  : `${t.messageCount} ${t.messageCount === 1 ? 'msg' : 'msgs'}`}
+                            {' · '}
+                            {formatRelativeTime(t.updatedAt)}
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    {!isEditing && (
+                      <div
+                        className="dt-thread-row-actions"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          className="dt-thread-icon-btn"
+                          title="Rename"
+                          aria-label="Rename conversation"
+                          onClick={() => {
+                            setEditingThreadId(t.id);
+                            setEditingTitle(t.title);
+                          }}
+                        >
+                          <Pencil size={12} />
+                        </button>
+                        <button
+                          type="button"
+                          className="dt-thread-icon-btn dt-thread-icon-btn-danger"
+                          title="Delete"
+                          aria-label="Delete conversation"
+                          onClick={() => {
+                            setThreadsOpen(false);
+                            setPendingDeleteThread(t);
+                          }}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {pendingDeleteThread && (
+          <div
+            className="dt-modal-backdrop"
+            role="presentation"
+            onClick={() => setPendingDeleteThread(null)}
+          >
+            <div
+              className="dt-modal-card"
+              role="alertdialog"
+              aria-modal="true"
+              aria-labelledby="dt-del-title"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <h2 id="dt-del-title" className="dt-modal-title">
+                Delete session?
+              </h2>
+              <p className="dt-modal-body">
+                “{pendingDeleteThread.title}” will be permanently deleted and its background agent
+                session will be stopped.
+              </p>
+              <div className="dt-modal-actions">
+                <button
+                  type="button"
+                  className="dt-modal-btn dt-modal-btn-cancel"
+                  onClick={() => setPendingDeleteThread(null)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="dt-modal-btn dt-modal-btn-delete"
+                  onClick={() => void handleDeleteThread(pendingDeleteThread.id)}
+                  autoFocus
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {error && (
+          <div className="dt-error-banner" role="alert">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="dt-icon-btn"
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
+
+        {isEmptySession ? (
+          <div className="dt-welcome-stage">
+            <div className="dt-welcome-inner">
+              <h1 className="dt-welcome-heading">What’s up next?</h1>
+              <RichChipComposer
+                ref={composerRef}
+                layout="welcome"
+                placeholder="Describe a task or ask a question"
+                isRunning={isRunning}
+                picking={picking}
+                modHint={MOD_HINT}
+                isMac={IS_MAC}
+                cwd={cwd}
+                providerId={providerId}
+                mode={mode}
+                availableModes={availableModes}
+                model={model}
+                availableModels={availableModels}
+                availableCommands={availableCommands}
+                usage={usage}
+                onSend={sendSegments}
+                onCancel={handleCancel}
+                onTogglePick={togglePicker}
+                onModeChange={handleModeChange}
+                onModelChange={handleModelChange}
+                onWarmup={handleWarmup}
+              />
+            </div>
+          </div>
+        ) : (
+          <ThreadPrimitive.Root className="dt-thread">
+            <ThreadPrimitive.Viewport className="dt-viewport">
+              <ThreadPrimitive.Messages
+                components={{
+                  UserMessage,
+                  AssistantMessage: AssistantMessageWithStatus,
+                }}
+              />
+            </ThreadPrimitive.Viewport>
+
+            <div className="dt-composer-wrap">
+              {pendingPermissions.map((perm) => (
+                <PermissionCard
+                  key={perm.requestId}
+                  permission={perm}
+                  onRespond={handlePermissionRespond}
+                />
+              ))}
+
+              {queuedMessages.length > 0 && (
+                <details className="dt-queue-tray" open>
+                  <summary className="dt-queue-header">
+                    <span className="dt-queue-title">Queued Messages</span>
+                    <span className="dt-queue-count">{queuedMessages.length}</span>
+                    <span className="dt-queue-sub">Sends after agent finishes working</span>
+                    <ChevronDown size={14} className="dt-queue-chevron" />
+                  </summary>
+
+                  <div className="dt-queue-list">
+                    {queuedMessages.map((q) => {
+                      const thumb = getQueuedThumbnail(q.segments);
+                      const preview = formatQueuedPreview(q.segments);
+                      return (
+                        <div key={q.id} className="dt-queue-row">
+                          {thumb && (
+                            <img
+                              className="dt-queue-thumb"
+                              src={thumb.src}
+                              alt={thumb.alt}
+                            />
+                          )}
+                          <span className="dt-queue-preview" title={preview}>
+                            {preview}
+                          </span>
+                          <div className="dt-queue-actions">
+                            <button
+                              type="button"
+                              className="dt-queue-btn"
+                              onClick={() => void handleQueuedSendNow(q.id)}
+                              title="Send now (cancels current turn)"
+                              aria-label="Send now"
+                            >
+                              <ArrowRight size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="dt-queue-btn"
+                              onClick={() => handleQueuedEdit(q.id)}
+                              title="Edit queued message"
+                              aria-label="Edit queued message"
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="dt-queue-btn dt-queue-btn-danger"
+                              onClick={() => handleQueuedDelete(q.id)}
+                              title="Delete queued message"
+                              aria-label="Delete queued message"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </details>
+              )}
+
+              <RichChipComposer
+                ref={composerRef}
+                layout="docked"
+                placeholder="Type / for commands"
+                isRunning={isRunning}
+                picking={picking}
+                modHint={MOD_HINT}
+                isMac={IS_MAC}
+                cwd={cwd}
+                providerId={providerId}
+                mode={mode}
+                availableModes={availableModes}
+                model={model}
+                availableModels={availableModels}
+                availableCommands={availableCommands}
+                usage={usage}
+                onSend={sendSegments}
+                onQueue={handleQueue}
+                onSendNow={handleSendNow}
+                onCancel={handleCancel}
+                onTogglePick={togglePicker}
+                onModeChange={handleModeChange}
+                onModelChange={handleModelChange}
+                onWarmup={handleWarmup}
+              />
+            </div>
+          </ThreadPrimitive.Root>
+        )}
+      </div>
+    </AssistantRuntimeProvider>
+  );
+}

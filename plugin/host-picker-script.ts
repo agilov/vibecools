@@ -1,0 +1,1878 @@
+import { API_BASE, PICKER_CHANNEL_NAME } from './types.ts';
+
+/**
+ * Minimal, self-contained host script injected during `vite dev` only:
+ * 1. Draggable & resizable isolated floating iframe window for the agent chat
+ *    (lives on document.documentElement outside React's #root, so it survives
+ *    React crashes and page reloads).
+ * 2. OS-aware DOM element picker (Cmd+Click on macOS, Ctrl+Click on Windows/Linux
+ *    for multi-select) that auto-collapses the chat while picking and expands it
+ *    immediately afterwards.
+ *
+ * Every entry point and listener is wrapped in `try/catch` so it can never
+ * break or interfere with the host application.
+ */
+export function getHostPickerScript(): string {
+  return `
+(() => {
+  try {
+    if (window.__VITE_CLAUDE_PICKER_INSTALLED__) return;
+    window.__VITE_CLAUDE_PICKER_INSTALLED__ = true;
+
+    const CHANNEL_NAME = ${JSON.stringify(PICKER_CHANNEL_NAME)};
+    const STORAGE_KEY = '__vite_vibetools_shell_state_v2__';
+    const TAB_ID_KEY = '__vite_vibetools_tab_id__';
+    let hostTabId = '';
+    try {
+      hostTabId = sessionStorage.getItem(TAB_ID_KEY) || '';
+      if (!hostTabId) {
+        hostTabId = 'tab_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+        sessionStorage.setItem(TAB_ID_KEY, hostTabId);
+      }
+    } catch {
+      hostTabId = 'tab_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+    }
+    const isMac = /Mac|iPhone|iPad|iPod/i.test(
+      (navigator.userAgentData && navigator.userAgentData.platform) ||
+      navigator.platform ||
+      navigator.userAgent ||
+      ''
+    );
+    const modLabel = isMac ? '⌘+Click' : 'Ctrl+Click';
+    const channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(CHANNEL_NAME) : null;
+
+    // ─── Floating Draggable & Resizable Isolated Iframe Shell ───
+    const MIN_W = 320;
+    const MIN_H = 360;
+
+    function loadShellState() {
+      try {
+        const raw = sessionStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed.w === 'number' && typeof parsed.h === 'number') {
+            return parsed;
+          }
+        }
+      } catch {}
+      const w = Math.min(430, Math.max(MIN_W, window.innerWidth - 32));
+      const h = Math.min(580, Math.max(MIN_H, window.innerHeight - 96));
+      return {
+        x: Math.max(16, window.innerWidth - w - 20),
+        y: Math.max(16, window.innerHeight - h - 68),
+        w,
+        h,
+        minimized: true,
+      };
+    }
+
+    const shellState = loadShellState();
+    let autoCollapsedForPicker = false;
+    let shellEl = null;
+    let iframeEl = null;
+
+    function saveShellState() {
+      try {
+        sessionStorage.setItem(STORAGE_KEY, JSON.stringify(shellState));
+      } catch {}
+    }
+
+    function clampShellState() {
+      const maxW = Math.max(MIN_W, window.innerWidth - 16);
+      const maxH = Math.max(MIN_H, window.innerHeight - 16);
+      shellState.w = Math.min(maxW, Math.max(MIN_W, shellState.w));
+      shellState.h = Math.min(maxH, Math.max(MIN_H, shellState.h));
+      shellState.x = Math.min(Math.max(8, window.innerWidth - shellState.w - 8), Math.max(8, shellState.x));
+      shellState.y = Math.min(Math.max(8, window.innerHeight - shellState.h - 8), Math.max(8, shellState.y));
+    }
+
+    function applyShellGeometry() {
+      if (!shellEl) return;
+      clampShellState();
+      shellEl.style.left = shellState.x + 'px';
+      shellEl.style.top = shellState.y + 'px';
+      shellEl.style.width = shellState.w + 'px';
+      shellEl.style.height = shellState.h + 'px';
+      shellEl.style.display = shellState.minimized ? 'none' : 'flex';
+      saveShellState();
+    }
+
+    function findDevToolsDockRect() {
+      try {
+        const isUsable = (r) =>
+          r &&
+          r.width >= 24 &&
+          r.width <= 460 &&
+          r.height >= 24 &&
+          r.height <= 96 &&
+          r.bottom > 0 &&
+          r.right > 0 &&
+          r.top < window.innerHeight &&
+          r.left < window.innerWidth;
+
+        const scanRoot = (root) => {
+          const all = root.querySelectorAll('*');
+          let best = null;
+          for (const el of all) {
+            if (el.hasAttribute && el.hasAttribute('data-vite-claude-picker')) continue;
+            const cs = getComputedStyle(el);
+            if (cs.position !== 'fixed' || cs.display === 'none' || cs.visibility === 'hidden' || parseFloat(cs.opacity) === 0) {
+              continue;
+            }
+            const r = el.getBoundingClientRect();
+            if (!isUsable(r)) continue;
+            // Prefer the compact floating pill / minimark (smaller area, higher z-index)
+            const area = r.width * r.height;
+            if (!best || area < best.area) {
+              best = { rect: r, area };
+            }
+          }
+          return best ? best.rect : null;
+        };
+
+        // 1. Check shadow DOM hosts mounted by @vitejs/devtools on html/body
+        const hosts = [
+          ...Array.from(document.documentElement.children),
+          ...Array.from(document.body ? document.body.children : []),
+        ];
+        for (const host of hosts) {
+          if (host.id === 'root' || host.hasAttribute('data-vite-claude-picker')) continue;
+          if (host.shadowRoot) {
+            const found = scanRoot(host.shadowRoot);
+            if (found) return found;
+          }
+          const tag = (host.tagName || '').toLowerCase();
+          const idCls = ((host.id || '') + ' ' + (typeof host.className === 'string' ? host.className : '')).toLowerCase();
+          if (tag.includes('devtools') || idCls.includes('devtools') || idCls.includes('dock')) {
+            const r = host.getBoundingClientRect();
+            if (isUsable(r)) return r;
+            const nested = scanRoot(host);
+            if (nested) return nested;
+          }
+        }
+      } catch {}
+
+      // Fallback: bottom-center where Vite DevTools minimark lives by default
+      return {
+        left: Math.round(window.innerWidth / 2 - 22),
+        top: Math.round(window.innerHeight - 54),
+        width: 44,
+        height: 44,
+        right: Math.round(window.innerWidth / 2 + 22),
+        bottom: Math.round(window.innerHeight - 10),
+      };
+    }
+
+    function animateMinimizeToDock(fromRect) {
+      try {
+        const target = findDevToolsDockRect();
+        if (!target) return;
+
+        const targetCx = target.left + target.width / 2;
+        const targetCy = target.top + target.height / 2;
+
+        // 1. Lightweight ghost frame shrinking & flying into the DevTools minimark
+        if (fromRect && fromRect.width > 0 && fromRect.height > 0) {
+          const ghost = document.createElement('div');
+          ghost.setAttribute('data-vite-claude-picker', 'min-ghost');
+          Object.assign(ghost.style, {
+            position: 'fixed',
+            zIndex: '2147483646',
+            pointerEvents: 'none',
+            left: fromRect.left + 'px',
+            top: fromRect.top + 'px',
+            width: fromRect.width + 'px',
+            height: fromRect.height + 'px',
+            borderRadius: '12px',
+            border: '1.5px solid rgba(139, 92, 246, 0.7)',
+            background: 'rgba(139, 92, 246, 0.14)',
+            boxShadow: '0 12px 32px rgba(139, 92, 246, 0.25)',
+            transformOrigin: 'center center',
+            transform: 'translate(0px, 0px) scale(1)',
+            opacity: '0.9',
+            transition: 'transform 240ms cubic-bezier(0.32, 0, 0.22, 1), opacity 220ms ease, border-radius 240ms ease',
+          });
+          document.documentElement.appendChild(ghost);
+          void ghost.offsetWidth;
+
+          const fromCx = fromRect.left + fromRect.width / 2;
+          const fromCy = fromRect.top + fromRect.height / 2;
+          const dx = targetCx - fromCx;
+          const dy = targetCy - fromCy;
+          const scale = Math.max(0.08, Math.min(0.22, target.width / fromRect.width));
+
+          ghost.style.transform = 'translate(' + dx + 'px, ' + dy + 'px) scale(' + scale + ')';
+          ghost.style.borderRadius = '999px';
+          ghost.style.opacity = '0';
+          setTimeout(() => {
+            try { ghost.remove(); } catch {}
+          }, 270);
+        }
+
+        // 2. Luminous highlight ring & expanding pulse right on the DevTools minimark/dock
+        const pad = 4;
+        const isPill = target.height <= 56;
+        const radius = isPill ? '999px' : '14px';
+
+        setTimeout(() => {
+          try {
+            const ring = document.createElement('div');
+            ring.setAttribute('data-vite-claude-picker', 'dock-pulse');
+            Object.assign(ring.style, {
+              position: 'fixed',
+              zIndex: '2147483647',
+              pointerEvents: 'none',
+              left: (target.left - pad) + 'px',
+              top: (target.top - pad) + 'px',
+              width: (target.width + pad * 2) + 'px',
+              height: (target.height + pad * 2) + 'px',
+              borderRadius: radius,
+              border: '2px solid rgba(167, 139, 250, 0.95)',
+              boxShadow: '0 0 0 3px rgba(139, 92, 246, 0.28), 0 0 22px rgba(65, 209, 255, 0.45)',
+              boxSizing: 'border-box',
+              opacity: '0',
+              transform: 'scale(0.92)',
+              transition: 'opacity 180ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+            });
+
+            const wave = document.createElement('div');
+            wave.setAttribute('data-vite-claude-picker', 'dock-wave');
+            Object.assign(wave.style, {
+              position: 'fixed',
+              zIndex: '2147483647',
+              pointerEvents: 'none',
+              left: (target.left - pad) + 'px',
+              top: (target.top - pad) + 'px',
+              width: (target.width + pad * 2) + 'px',
+              height: (target.height + pad * 2) + 'px',
+              borderRadius: radius,
+              border: '2px solid rgba(139, 92, 246, 0.75)',
+              boxSizing: 'border-box',
+              opacity: '0.85',
+              transform: 'scale(1)',
+              transition: 'transform 620ms cubic-bezier(0.16, 1, 0.3, 1), opacity 620ms ease',
+            });
+
+            document.documentElement.appendChild(wave);
+            document.documentElement.appendChild(ring);
+            void ring.offsetWidth;
+
+            ring.style.opacity = '1';
+            ring.style.transform = 'scale(1.04)';
+            wave.style.transform = 'scale(1.36)';
+            wave.style.opacity = '0';
+
+            setTimeout(() => {
+              ring.style.transform = 'scale(1)';
+            }, 220);
+
+            setTimeout(() => {
+              ring.style.transition = 'opacity 360ms ease';
+              ring.style.opacity = '0';
+            }, 680);
+
+            setTimeout(() => {
+              try { ring.remove(); } catch {}
+              try { wave.remove(); } catch {}
+            }, 1080);
+          } catch {}
+        }, 120);
+      } catch {}
+    }
+
+    function setMinimized(minimized, animate = false) {
+      const fromRect =
+        minimized && animate && shellEl && !shellState.minimized
+          ? shellEl.getBoundingClientRect()
+          : null;
+      shellState.minimized = minimized;
+      applyShellGeometry();
+      if (minimized && animate && fromRect) {
+        animateMinimizeToDock(fromRect);
+      }
+    }
+
+    function createFloatingShell() {
+      shellEl = document.createElement('div');
+      shellEl.setAttribute('data-vite-claude-picker', 'shell');
+      Object.assign(shellEl.style, {
+        position: 'fixed',
+        zIndex: '2147483640',
+        display: 'flex',
+        flexDirection: 'column',
+        borderRadius: '12px',
+        overflow: 'hidden',
+        border: '1px solid rgba(139, 92, 246, 0.4)',
+        boxShadow: '0 18px 48px rgba(0, 0, 0, 0.38)',
+        background: '#111114',
+        fontFamily: '-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif',
+      });
+
+      // Single unified Vibetools window header (draggable, no grab dots)
+      const dragBar = document.createElement('div');
+      dragBar.setAttribute('data-vite-claude-picker', 'drag-bar');
+      Object.assign(dragBar.style, {
+        height: '36px',
+        flexShrink: '0',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        padding: '0 10px 0 14px',
+        background: '#111114',
+        borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
+        color: '#f1f1f5',
+        fontSize: '13px',
+        fontWeight: '600',
+        letterSpacing: '-0.01em',
+        cursor: 'grab',
+        userSelect: 'none',
+        touchAction: 'none',
+      });
+
+      // Scoped styles for single-row header:
+      // - Static star icon (excluded from title highlight)
+      // - Single session: hover smoothly reveals inline Rename & Delete buttons; inline rename input in header
+      // - Multi session: clickable title + chevron dropdown
+      // - Right side: smooth expanding New chat & Minimize buttons
+      if (!document.querySelector('style[data-vite-claude-picker="header-css"]')) {
+        const hdrStyle = document.createElement('style');
+        hdrStyle.setAttribute('data-vite-claude-picker', 'header-css');
+        hdrStyle.textContent = \`
+          .vv-hdr-left {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            min-width: 0;
+            flex: 1;
+            margin-right: 8px;
+          }
+          .vv-hdr-star-wrap {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            pointer-events: none;
+          }
+          .vv-hdr-title-group {
+            display: inline-flex;
+            align-items: center;
+            min-width: 0;
+            max-width: 100%;
+            height: 26px;
+            border-radius: 7px;
+            transition: background 150ms ease;
+          }
+          .vv-hdr-title-group[data-mode='static'] {
+            pointer-events: none;
+          }
+          .vv-hdr-title-group[data-mode='single'] {
+            padding: 0 4px 0 6px;
+          }
+          [data-dragging='false'] .vv-hdr-title-group[data-mode='single']:hover {
+            background: rgba(255, 255, 255, 0.07);
+          }
+          .vv-hdr-title-group[data-mode='multi'] {
+            cursor: pointer;
+          }
+          .vv-hdr-title-btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+            min-width: 0;
+            max-width: 100%;
+            height: 26px;
+            padding: 0 6px;
+            border: none;
+            border-radius: 7px;
+            background: transparent;
+            color: #f1f1f5;
+            font-family: -apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif;
+            font-size: 13px;
+            font-weight: 600;
+            letter-spacing: -0.01em;
+            outline: none;
+            transition: background 150ms ease;
+          }
+          .vv-hdr-title-group[data-mode='static'] .vv-hdr-title-btn,
+          .vv-hdr-title-group[data-mode='single'] .vv-hdr-title-btn {
+            padding: 0;
+            cursor: default;
+          }
+          .vv-hdr-title-group[data-mode='multi'] .vv-hdr-title-btn {
+            cursor: pointer;
+          }
+          .vv-hdr-title-group[data-mode='multi'] .vv-hdr-title-btn:hover,
+          .vv-hdr-title-group[data-mode='multi'][data-open='true'] .vv-hdr-title-btn {
+            background: rgba(255, 255, 255, 0.09);
+          }
+          .vv-hdr-title-btn:focus-visible {
+            box-shadow: 0 0 0 1.5px rgba(139, 92, 246, 0.8);
+          }
+          .vv-hdr-title-text {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+            min-width: 0;
+          }
+          .vv-hdr-chevron {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+            color: #8b8b9e;
+            transition: transform 160ms ease, color 150ms ease;
+          }
+          .vv-hdr-title-group[data-open='true'] .vv-hdr-chevron {
+            transform: rotate(180deg);
+            color: #d4d4e0;
+          }
+          .vv-hdr-single-actions-wrap {
+            display: grid;
+            grid-template-columns: 0fr;
+            opacity: 0;
+            margin-left: 0;
+            flex-shrink: 0;
+            transition:
+              grid-template-columns 200ms cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 150ms ease,
+              margin-left 200ms cubic-bezier(0.22, 1, 0.36, 1);
+          }
+          [data-dragging='false'] .vv-hdr-title-group[data-mode='single']:hover .vv-hdr-single-actions-wrap,
+          .vv-hdr-title-group[data-mode='single']:focus-within .vv-hdr-single-actions-wrap {
+            grid-template-columns: 1fr;
+            opacity: 1;
+            margin-left: 4px;
+          }
+          .vv-hdr-single-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 1px;
+            overflow: hidden;
+          }
+          .vv-hdr-mini-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 22px;
+            height: 22px;
+            border: none;
+            border-radius: 5px;
+            background: transparent;
+            color: #9e9eb0;
+            cursor: pointer;
+            outline: none;
+            padding: 0;
+            transition: background 120ms ease, color 120ms ease;
+          }
+          .vv-hdr-mini-btn:hover {
+            background: rgba(255, 255, 255, 0.1);
+            color: #f4f4f8;
+          }
+          .vv-hdr-mini-btn[data-danger='true']:hover {
+            background: rgba(239, 68, 68, 0.16);
+            color: #f87171;
+          }
+          .vv-hdr-rename-input {
+            width: 170px;
+            max-width: 100%;
+            height: 24px;
+            padding: 0 7px;
+            border-radius: 6px;
+            border: 1px solid rgba(139, 92, 246, 0.85);
+            background: #18181f;
+            color: #f4f4f8;
+            font-family: -apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif;
+            font-size: 12.5px;
+            font-weight: 500;
+            outline: none;
+            display: none;
+          }
+          .vv-hdr-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 2px;
+            flex-shrink: 0;
+          }
+          .vv-hdr-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 24px;
+            padding: 0 6px;
+            border: none;
+            border-radius: 6px;
+            background: transparent;
+            color: #a1a1b0;
+            font-family: -apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif;
+            font-size: 11.5px;
+            font-weight: 500;
+            line-height: 1;
+            cursor: pointer;
+            outline: none;
+            transition: background 160ms ease, color 160ms ease, padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
+          }
+          .vv-hdr-btn:hover {
+            background: rgba(255, 255, 255, 0.09);
+            color: #f4f4f8;
+          }
+          .vv-hdr-btn:focus-visible {
+            box-shadow: 0 0 0 1.5px rgba(139, 92, 246, 0.8);
+          }
+          .vv-hdr-btn-icon {
+            position: relative;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            flex-shrink: 0;
+          }
+          .vv-hdr-btn-label-wrap {
+            display: grid;
+            grid-template-columns: 0fr;
+            opacity: 0;
+            margin-left: 0;
+            transition:
+              grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 160ms ease,
+              margin-left 220ms cubic-bezier(0.22, 1, 0.36, 1);
+          }
+          .vv-hdr-btn-label {
+            overflow: hidden;
+            white-space: nowrap;
+          }
+          [data-dragging='false'] .vv-hdr-btn:hover {
+            padding: 0 8px 0 6px;
+          }
+          [data-dragging='false'] .vv-hdr-btn:hover .vv-hdr-btn-label-wrap {
+            grid-template-columns: 1fr;
+            opacity: 1;
+            margin-left: 5px;
+          }
+          .vv-hdr-dot {
+            position: absolute;
+            top: -2px;
+            right: -3px;
+            width: 6px;
+            height: 6px;
+            border-radius: 50%;
+            background: #8b5cf6;
+            display: none;
+            pointer-events: none;
+          }
+        \`;
+        document.head.appendChild(hdrStyle);
+      }
+
+      dragBar.setAttribute('data-dragging', 'false');
+
+      const leftWrap = document.createElement('div');
+      leftWrap.className = 'vv-hdr-left';
+      leftWrap.setAttribute('data-vite-claude-picker', 'header-left');
+
+      // Star icon lives outside the title button so it is never included in hover/focus highlight
+      const starWrap = document.createElement('span');
+      starWrap.className = 'vv-hdr-star-wrap';
+      starWrap.innerHTML = \`<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="vv-hdr-star" x1="0%" y1="0%" x2="100%" y2="100%">
+            <stop offset="0%" stop-color="#41d1ff"/>
+            <stop offset="55%" stop-color="#bd34fe"/>
+            <stop offset="100%" stop-color="#a78bfa"/>
+          </linearGradient>
+        </defs>
+        <path d="M12 2L14.6 9.4L22 12L14.6 14.6L12 22L9.4 14.6L2 12L9.4 9.4L12 2Z" fill="url(#vv-hdr-star)"/>
+      </svg>\`;
+
+      const threadsBadgeDot = document.createElement('span');
+      threadsBadgeDot.className = 'vv-hdr-dot';
+      threadsBadgeDot.setAttribute('data-vite-claude-picker', 'threads-dot');
+      starWrap.appendChild(threadsBadgeDot);
+
+      const titleGroup = document.createElement('div');
+      titleGroup.className = 'vv-hdr-title-group';
+      titleGroup.setAttribute('data-vite-claude-picker', 'title-group');
+      titleGroup.setAttribute('data-mode', 'static');
+      titleGroup.setAttribute('data-open', 'false');
+
+      const titleBtn = document.createElement('button');
+      titleBtn.type = 'button';
+      titleBtn.className = 'vv-hdr-title-btn';
+      titleBtn.setAttribute('data-vite-claude-picker', 'title-btn');
+
+      const titleTextEl = document.createElement('span');
+      titleTextEl.className = 'vv-hdr-title-text';
+      titleTextEl.textContent = 'Vibetools';
+
+      const titleChevron = document.createElement('span');
+      titleChevron.className = 'vv-hdr-chevron';
+      titleChevron.style.display = 'none';
+      titleChevron.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>';
+
+      titleBtn.appendChild(titleTextEl);
+      titleBtn.appendChild(titleChevron);
+
+      // Single-session hover actions (Rename + Delete)
+      const singleActionsWrap = document.createElement('div');
+      singleActionsWrap.className = 'vv-hdr-single-actions-wrap';
+      const singleActions = document.createElement('div');
+      singleActions.className = 'vv-hdr-single-actions';
+
+      const singleRenameBtn = document.createElement('button');
+      singleRenameBtn.type = 'button';
+      singleRenameBtn.className = 'vv-hdr-mini-btn';
+      singleRenameBtn.setAttribute('aria-label', 'Rename session');
+      singleRenameBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/></svg>';
+
+      const singleDeleteBtn = document.createElement('button');
+      singleDeleteBtn.type = 'button';
+      singleDeleteBtn.className = 'vv-hdr-mini-btn';
+      singleDeleteBtn.setAttribute('data-danger', 'true');
+      singleDeleteBtn.setAttribute('aria-label', 'Delete session');
+      singleDeleteBtn.innerHTML = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>';
+
+      singleActions.appendChild(singleRenameBtn);
+      singleActions.appendChild(singleDeleteBtn);
+      singleActionsWrap.appendChild(singleActions);
+
+      // Inline rename input for single-session header editing
+      const headerRenameInput = document.createElement('input');
+      headerRenameInput.type = 'text';
+      headerRenameInput.className = 'vv-hdr-rename-input';
+      headerRenameInput.maxLength = 80;
+      headerRenameInput.setAttribute('data-vite-claude-picker', 'rename-input');
+      let headerRenameActive = false;
+
+      const finishHeaderRename = (commit) => {
+        if (!headerRenameActive) return;
+        headerRenameActive = false;
+        const val = headerRenameInput.value.trim();
+        headerRenameInput.style.display = 'none';
+        titleGroup.style.display = 'inline-flex';
+        if (commit && val) {
+          titleTextEl.textContent = val;
+          try {
+            iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:rename-thread', title: val }, '*');
+          } catch {}
+        }
+      };
+
+      headerRenameInput.addEventListener('pointerdown', (e) => e.stopPropagation());
+      headerRenameInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          finishHeaderRename(true);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          finishHeaderRename(false);
+        }
+      });
+      headerRenameInput.addEventListener('blur', () => finishHeaderRename(true));
+
+      singleRenameBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      singleRenameBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        headerRenameActive = true;
+        headerRenameInput.value = titleTextEl.textContent || '';
+        titleGroup.style.display = 'none';
+        headerRenameInput.style.display = 'block';
+        headerRenameInput.focus();
+        headerRenameInput.select();
+      });
+
+      singleDeleteBtn.addEventListener('pointerdown', (e) => e.stopPropagation());
+      singleDeleteBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        try {
+          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:request-delete-thread' }, '*');
+        } catch {}
+      });
+
+      titleBtn.addEventListener('pointerdown', (e) => {
+        if (titleGroup.getAttribute('data-mode') === 'multi') {
+          e.stopPropagation();
+        }
+      });
+      titleBtn.addEventListener('click', (e) => {
+        if (titleGroup.getAttribute('data-mode') !== 'multi') return;
+        e.stopPropagation();
+        try {
+          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:toggle-threads' }, '*');
+        } catch {}
+      });
+
+      titleGroup.appendChild(titleBtn);
+      titleGroup.appendChild(singleActionsWrap);
+      leftWrap.appendChild(starWrap);
+      leftWrap.appendChild(titleGroup);
+      leftWrap.appendChild(headerRenameInput);
+
+      const headerActions = document.createElement('div');
+      headerActions.className = 'vv-hdr-actions';
+      headerActions.setAttribute('data-vite-claude-picker', 'header-actions');
+
+      const makeHeaderBtn = (role, labelText, svgHtml) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'vv-hdr-btn';
+        btn.setAttribute('data-vite-claude-picker', role);
+        btn.setAttribute('aria-label', labelText);
+
+        const iconWrap = document.createElement('span');
+        iconWrap.className = 'vv-hdr-btn-icon';
+        iconWrap.innerHTML = svgHtml;
+
+        const labelWrap = document.createElement('span');
+        labelWrap.className = 'vv-hdr-btn-label-wrap';
+        const labelSpan = document.createElement('span');
+        labelSpan.className = 'vv-hdr-btn-label';
+        labelSpan.textContent = labelText;
+        labelWrap.appendChild(labelSpan);
+
+        btn.appendChild(iconWrap);
+        btn.appendChild(labelWrap);
+        btn.addEventListener('pointerdown', (e) => e.stopPropagation());
+        return { btn, iconWrap };
+      };
+
+      const { btn: newThreadBtn } = makeHeaderBtn(
+        'new-thread-btn',
+        'New chat',
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14"/><path d="M12 5v14"/></svg>',
+      );
+      newThreadBtn.style.display = 'none';
+      newThreadBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        try {
+          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:new-thread' }, '*');
+        } catch {}
+      });
+
+      const { btn: minBtn } = makeHeaderBtn(
+        'min-btn',
+        'Minimize',
+        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>',
+      );
+      minBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        autoCollapsedForPicker = false;
+        setMinimized(true, true);
+      });
+
+      window.addEventListener('message', (e) => {
+        try {
+          if (!e.data || e.data.type !== 'vibetools:threads-badge') return;
+          if (iframeEl && e.source !== iframeEl.contentWindow) return;
+          const mode = e.data.headerMode || 'static'; // 'static' | 'single' | 'multi'
+          titleGroup.setAttribute('data-mode', mode);
+          titleGroup.setAttribute('data-open', e.data.popoverOpen ? 'true' : 'false');
+          if (!headerRenameActive) {
+            titleTextEl.textContent = mode !== 'static' && e.data.activeTitle ? e.data.activeTitle : 'Vibetools';
+          }
+          titleChevron.style.display = mode === 'multi' ? 'inline-flex' : 'none';
+          singleActionsWrap.style.display = mode === 'single' ? 'grid' : 'none';
+          newThreadBtn.style.display = e.data.showNewBtn ? 'inline-flex' : 'none';
+          if (e.data.waitingCount > 0) {
+            threadsBadgeDot.style.display = 'block';
+            threadsBadgeDot.style.background = '#f59e0b';
+          } else if (e.data.runningCount > 0) {
+            threadsBadgeDot.style.display = 'block';
+            threadsBadgeDot.style.background = '#8b5cf6';
+          } else {
+            threadsBadgeDot.style.display = 'none';
+          }
+        } catch {}
+      });
+
+      headerActions.appendChild(newThreadBtn);
+      headerActions.appendChild(minBtn);
+
+      dragBar.appendChild(leftWrap);
+      dragBar.appendChild(headerActions);
+
+      // Drag behavior
+      dragBar.addEventListener('pointerdown', (e) => {
+        try {
+          if (e.button !== 0) return;
+          e.preventDefault();
+          dragBar.setAttribute('data-dragging', 'true');
+          dragBar.style.cursor = 'grabbing';
+          if (iframeEl) iframeEl.style.pointerEvents = 'none';
+          const startX = e.clientX;
+          const startY = e.clientY;
+          const origX = shellState.x;
+          const origY = shellState.y;
+
+          const onMove = (ev) => {
+            shellState.x = origX + (ev.clientX - startX);
+            shellState.y = origY + (ev.clientY - startY);
+            applyShellGeometry();
+          };
+          const onUp = () => {
+            dragBar.setAttribute('data-dragging', 'false');
+            dragBar.style.cursor = 'grab';
+            if (iframeEl) iframeEl.style.pointerEvents = 'auto';
+            window.removeEventListener('pointermove', onMove, true);
+            window.removeEventListener('pointerup', onUp, true);
+          };
+          window.addEventListener('pointermove', onMove, true);
+          window.addEventListener('pointerup', onUp, true);
+        } catch {}
+      });
+
+      // Isolated iframe
+      iframeEl = document.createElement('iframe');
+      iframeEl.src = '/devtools-panel.html?mode=floating&tabId=' + encodeURIComponent(hostTabId);
+      iframeEl.title = 'Agent Chat Panel';
+      iframeEl.allow = 'microphone; clipboard-read; clipboard-write';
+      iframeEl.setAttribute('data-vite-claude-picker', 'iframe');
+      Object.assign(iframeEl.style, {
+        flex: '1',
+        width: '100%',
+        height: '100%',
+        border: 'none',
+        background: '#111114',
+      });
+
+      shellEl.appendChild(dragBar);
+      shellEl.appendChild(iframeEl);
+
+      // 8-direction resize handles
+      const dirs = [
+        { dir: 'n', style: { top: '0', left: '8px', right: '8px', height: '5px', cursor: 'ns-resize' } },
+        { dir: 's', style: { bottom: '0', left: '8px', right: '8px', height: '5px', cursor: 'ns-resize' } },
+        { dir: 'e', style: { top: '8px', bottom: '8px', right: '0', width: '5px', cursor: 'ew-resize' } },
+        { dir: 'w', style: { top: '8px', bottom: '8px', left: '0', width: '5px', cursor: 'ew-resize' } },
+        { dir: 'nw', style: { top: '0', left: '0', width: '10px', height: '10px', cursor: 'nwse-resize' } },
+        { dir: 'ne', style: { top: '0', right: '0', width: '10px', height: '10px', cursor: 'nesw-resize' } },
+        { dir: 'sw', style: { bottom: '0', left: '0', width: '10px', height: '10px', cursor: 'nesw-resize' } },
+        { dir: 'se', style: { bottom: '0', right: '0', width: '12px', height: '12px', cursor: 'nwse-resize' } },
+      ];
+
+      for (const { dir, style } of dirs) {
+        const handle = document.createElement('div');
+        handle.setAttribute('data-vite-claude-picker', 'resize-' + dir);
+        Object.assign(handle.style, {
+          position: 'absolute',
+          zIndex: '5',
+          touchAction: 'none',
+          ...style,
+        });
+
+        handle.addEventListener('pointerdown', (e) => {
+          try {
+            if (e.button !== 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (iframeEl) iframeEl.style.pointerEvents = 'none';
+            const startX = e.clientX;
+            const startY = e.clientY;
+            const orig = { ...shellState };
+
+            const onMove = (ev) => {
+              const dx = ev.clientX - startX;
+              const dy = ev.clientY - startY;
+              if (dir.includes('e')) shellState.w = Math.max(MIN_W, orig.w + dx);
+              if (dir.includes('s')) shellState.h = Math.max(MIN_H, orig.h + dy);
+              if (dir.includes('w')) {
+                const nextW = Math.max(MIN_W, orig.w - dx);
+                shellState.x = orig.x + (orig.w - nextW);
+                shellState.w = nextW;
+              }
+              if (dir.includes('n')) {
+                const nextH = Math.max(MIN_H, orig.h - dy);
+                shellState.y = orig.y + (orig.h - nextH);
+                shellState.h = nextH;
+              }
+              applyShellGeometry();
+            };
+
+            const onUp = () => {
+              if (iframeEl) iframeEl.style.pointerEvents = 'auto';
+              window.removeEventListener('pointermove', onMove, true);
+              window.removeEventListener('pointerup', onUp, true);
+            };
+
+            window.addEventListener('pointermove', onMove, true);
+            window.addEventListener('pointerup', onUp, true);
+          } catch {}
+        });
+
+        shellEl.appendChild(handle);
+      }
+
+      document.documentElement.appendChild(shellEl);
+      applyShellGeometry();
+
+      window.addEventListener('resize', () => {
+        try {
+          applyShellGeometry();
+        } catch {}
+      });
+    }
+
+    // ─── OS-Aware Multi-Select DOM Picker ───
+    let active = false;
+    let activeRequesterId = '';
+    let overlay = null;
+    let label = null;
+    let hudEl = null;
+    let pickedEntries = []; // { el, context, boxEl }
+
+    function ensureOverlay() {
+      if (!overlay || !overlay.isConnected) {
+        overlay = document.createElement('div');
+        overlay.setAttribute('data-vite-claude-picker', 'overlay');
+        Object.assign(overlay.style, {
+          position: 'fixed',
+          zIndex: '2147483645',
+          pointerEvents: 'none',
+          border: '2px solid #8b5cf6',
+          background: 'rgba(139, 92, 246, 0.14)',
+          borderRadius: '4px',
+          boxSizing: 'border-box',
+          transition: 'all 40ms ease-out',
+          display: 'none',
+        });
+        document.documentElement.appendChild(overlay);
+      }
+
+      if (!label || !label.isConnected) {
+        label = document.createElement('div');
+        label.setAttribute('data-vite-claude-picker', 'label');
+        Object.assign(label.style, {
+          position: 'fixed',
+          zIndex: '2147483646',
+          pointerEvents: 'none',
+          background: '#18181b',
+          color: '#f4f4f5',
+          border: '1px solid #8b5cf6',
+          borderRadius: '4px',
+          padding: '2px 6px',
+          fontSize: '11px',
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          whiteSpace: 'nowrap',
+          boxShadow: '0 4px 12px rgba(0, 0, 0, 0.35)',
+          display: 'none',
+        });
+        document.documentElement.appendChild(label);
+      }
+
+      if (!hudEl || !hudEl.isConnected) {
+        hudEl = document.createElement('div');
+        hudEl.setAttribute('data-vite-claude-picker', 'hud');
+        Object.assign(hudEl.style, {
+          position: 'fixed',
+          top: '14px',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          zIndex: '2147483647',
+          display: 'none',
+          alignItems: 'center',
+          gap: '10px',
+          padding: '7px 12px',
+          borderRadius: '999px',
+          background: '#18181d',
+          color: '#f4f4f5',
+          border: '1px solid #8b5cf6',
+          fontSize: '12px',
+          fontFamily: '-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif',
+          boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
+        });
+        document.documentElement.appendChild(hudEl);
+      }
+    }
+
+    function updateHud() {
+      ensureOverlay();
+      hudEl.style.display = 'inline-flex';
+      hudEl.textContent = '';
+
+      const text = document.createElement('span');
+      text.setAttribute('data-vite-claude-picker', 'hud-text');
+      if (pickedEntries.length === 0) {
+        text.textContent = 'Pick element: Click to attach · ' + modLabel + ' for multi-select · Esc to cancel';
+      } else {
+        text.textContent = pickedEntries.length + ' selected · ' + modLabel + ' to add more · Click / Enter to insert';
+      }
+      hudEl.appendChild(text);
+
+      if (pickedEntries.length > 0) {
+        const doneBtn = document.createElement('button');
+        doneBtn.type = 'button';
+        doneBtn.setAttribute('data-vite-claude-picker', 'hud-done');
+        doneBtn.textContent = 'Insert (' + pickedEntries.length + ')';
+        Object.assign(doneBtn.style, {
+          border: 'none',
+          borderRadius: '999px',
+          padding: '3px 10px',
+          background: '#8b5cf6',
+          color: '#ffffff',
+          fontSize: '11px',
+          fontWeight: '600',
+          cursor: 'pointer',
+        });
+        doneBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          commitPicked();
+        });
+        hudEl.appendChild(doneBtn);
+      }
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.setAttribute('data-vite-claude-picker', 'hud-cancel');
+      cancelBtn.textContent = 'Esc';
+      Object.assign(cancelBtn.style, {
+        border: '1px solid #3d3d4a',
+        borderRadius: '999px',
+        padding: '2px 8px',
+        background: 'transparent',
+        color: '#a1a1b0',
+        fontSize: '11px',
+        cursor: 'pointer',
+      });
+      cancelBtn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        cancelPicker();
+      });
+      hudEl.appendChild(cancelBtn);
+    }
+
+    function clearPickedBoxes() {
+      for (const entry of pickedEntries) {
+        if (entry.boxEl && entry.boxEl.parentNode) {
+          entry.boxEl.parentNode.removeChild(entry.boxEl);
+        }
+      }
+      pickedEntries = [];
+    }
+
+    function renderPickedBox(el, index) {
+      const rect = el.getBoundingClientRect();
+      const box = document.createElement('div');
+      box.setAttribute('data-vite-claude-picker', 'picked-box');
+      Object.assign(box.style, {
+        position: 'fixed',
+        left: rect.left + 'px',
+        top: rect.top + 'px',
+        width: rect.width + 'px',
+        height: rect.height + 'px',
+        zIndex: '2147483644',
+        pointerEvents: 'none',
+        border: '2px solid #22c55e',
+        background: 'rgba(34, 197, 94, 0.12)',
+        borderRadius: '4px',
+        boxSizing: 'border-box',
+      });
+
+      const badge = document.createElement('span');
+      badge.setAttribute('data-vite-claude-picker', 'picked-badge');
+      badge.textContent = '#' + index;
+      Object.assign(badge.style, {
+        position: 'absolute',
+        top: '-10px',
+        left: '-2px',
+        background: '#16a34a',
+        color: '#ffffff',
+        fontSize: '10px',
+        fontWeight: '700',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        padding: '1px 5px',
+        borderRadius: '999px',
+      });
+      box.appendChild(badge);
+      document.documentElement.appendChild(box);
+      return box;
+    }
+
+    function removeOverlay() {
+      if (overlay) overlay.style.display = 'none';
+      if (label) label.style.display = 'none';
+      if (hudEl) hudEl.style.display = 'none';
+      clearPickedBoxes();
+    }
+
+    function getReactComponentName(el) {
+      try {
+        const key = Object.keys(el).find(
+          (k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$')
+        );
+        if (!key) return undefined;
+        let fiber = el[key];
+        while (fiber) {
+          const type = fiber.type;
+          if (typeof type === 'function') {
+            return type.displayName || type.name || undefined;
+          }
+          if (type && typeof type === 'object' && typeof type.render === 'function') {
+            return type.displayName || type.render.name || undefined;
+          }
+          fiber = fiber.return;
+        }
+      } catch {}
+      return undefined;
+    }
+
+    function buildSelector(el) {
+      try {
+        if (el.id) return '#' + CSS.escape(el.id);
+        const parts = [];
+        let cur = el;
+        let depth = 0;
+        while (cur && cur.nodeType === 1 && depth < 5) {
+          let seg = cur.tagName.toLowerCase();
+          if (cur.id) {
+            parts.unshift('#' + CSS.escape(cur.id));
+            break;
+          }
+          if (typeof cur.className === 'string' && cur.className.trim()) {
+            const cls = cur.className.trim().split(/\\s+/).slice(0, 2).map((c) => '.' + CSS.escape(c)).join('');
+            seg += cls;
+          }
+          const parent = cur.parentElement;
+          if (parent) {
+            const siblings = Array.from(parent.children).filter((c) => c.tagName === cur.tagName);
+            if (siblings.length > 1) {
+              seg += ':nth-of-type(' + (siblings.indexOf(cur) + 1) + ')';
+            }
+          }
+          parts.unshift(seg);
+          cur = parent;
+          depth++;
+        }
+        return parts.join(' > ');
+      } catch {
+        return el.tagName ? el.tagName.toLowerCase() : 'element';
+      }
+    }
+
+    function extractContext(el) {
+      const rect = el.getBoundingClientRect();
+      const attrs = {};
+      for (const attr of Array.from(el.attributes || [])) {
+        if (attr.name === 'class' || attr.name === 'id' || attr.name === 'style') continue;
+        if (Object.keys(attrs).length >= 12) break;
+        attrs[attr.name] = attr.value.slice(0, 120);
+      }
+
+      const rawText = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
+      const rawHtml = (el.outerHTML || '').replace(/\\s+/g, ' ').trim();
+
+      return {
+        id: 'el_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+        tagName: el.tagName,
+        domId: el.id || undefined,
+        className: typeof el.className === 'string' && el.className.trim() ? el.className.trim() : undefined,
+        selector: buildSelector(el),
+        reactComponent: getReactComponentName(el),
+        textPreview: rawText.slice(0, 280),
+        htmlSnippet: rawHtml.slice(0, 800),
+        attributes: attrs,
+        rect: {
+          width: rect.width,
+          height: rect.height,
+          top: rect.top,
+          left: rect.left,
+        },
+        pageUrl: window.location.href,
+      };
+    }
+
+    function isOwnOrDevToolsElement(el) {
+      if (!el || el.nodeType !== 1) return true;
+      if (el.closest && el.closest('[data-vite-claude-picker]')) return true;
+      if (el.closest && (el.closest('#vite-devtools-dock') || el.closest('[data-vite-devtools]'))) {
+        return true;
+      }
+      return false;
+    }
+
+    function updateHighlight(el) {
+      ensureOverlay();
+      const rect = el.getBoundingClientRect();
+      overlay.style.display = 'block';
+      overlay.style.left = rect.left + 'px';
+      overlay.style.top = rect.top + 'px';
+      overlay.style.width = rect.width + 'px';
+      overlay.style.height = rect.height + 'px';
+
+      const comp = getReactComponentName(el);
+      const tag = el.tagName.toLowerCase();
+      const idPart = el.id ? '#' + el.id : '';
+      const badgeText = (comp ? '<' + comp + '> ' : '') + tag + idPart + ' · ' + Math.round(rect.width) + '×' + Math.round(rect.height);
+      label.textContent = badgeText;
+      label.style.display = 'block';
+      const labelTop = Math.max(6, rect.top - 24);
+      const labelLeft = Math.min(window.innerWidth - 220, Math.max(6, rect.left));
+      label.style.top = labelTop + 'px';
+      label.style.left = labelLeft + 'px';
+    }
+
+    function restoreChatIfAutoCollapsed() {
+      if (autoCollapsedForPicker) {
+        autoCollapsedForPicker = false;
+        setMinimized(false);
+      } else {
+        applyShellGeometry();
+      }
+    }
+
+    function commitPicked() {
+      const contexts = pickedEntries.map((e) => e.context);
+      const reqId = activeRequesterId;
+      stopPicker();
+      restoreChatIfAutoCollapsed();
+      if (contexts.length > 0) {
+        channel && channel.postMessage({ type: 'picker:picked', requesterId: reqId, contexts });
+      } else {
+        channel && channel.postMessage({ type: 'picker:cancelled', requesterId: reqId });
+      }
+    }
+
+    function cancelPicker() {
+      const reqId = activeRequesterId;
+      stopPicker();
+      restoreChatIfAutoCollapsed();
+      channel && channel.postMessage({ type: 'picker:cancelled', requesterId: reqId });
+    }
+
+    function onMouseMove(e) {
+      try {
+        if (!active) return;
+        const target = e.target;
+        if (!target || isOwnOrDevToolsElement(target)) return;
+        updateHighlight(target);
+      } catch {}
+    }
+
+    function onClick(e) {
+      try {
+        if (!active) return;
+        const target = e.target;
+        if (!target || isOwnOrDevToolsElement(target)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.stopImmediatePropagation();
+
+        const isMulti = isMac ? e.metaKey : e.ctrlKey;
+        const existingIdx = pickedEntries.findIndex((item) => item.el === target);
+
+        if (isMulti) {
+          if (existingIdx !== -1) {
+            // Toggle off if already selected
+            const [removed] = pickedEntries.splice(existingIdx, 1);
+            if (removed.boxEl && removed.boxEl.parentNode) {
+              removed.boxEl.parentNode.removeChild(removed.boxEl);
+            }
+            // Re-number badges
+            pickedEntries.forEach((entry, i) => {
+              const badge = entry.boxEl.querySelector('[data-vite-claude-picker="picked-badge"]');
+              if (badge) badge.textContent = '#' + (i + 1);
+            });
+          } else {
+            const context = extractContext(target);
+            const boxEl = renderPickedBox(target, pickedEntries.length + 1);
+            pickedEntries.push({ el: target, context, boxEl });
+          }
+          updateHud();
+          return;
+        }
+
+        // Regular click: include clicked element (if not already in list) and finish!
+        if (existingIdx === -1) {
+          const context = extractContext(target);
+          pickedEntries.push({ el: target, context, boxEl: null });
+        }
+        commitPicked();
+      } catch {}
+    }
+
+    function onKeyDown(e) {
+      try {
+        if (!active) return;
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          cancelPicker();
+        } else if (e.key === 'Enter' && pickedEntries.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          commitPicked();
+        }
+      } catch {}
+    }
+
+    function startPicker(requesterId) {
+      if (active) return;
+      active = true;
+      activeRequesterId = requesterId || '';
+      clearPickedBoxes();
+
+      // Auto-collapse the floating chat so the user has an unobstructed view of the page
+      if (!shellState.minimized) {
+        autoCollapsedForPicker = true;
+        setMinimized(true);
+      } else {
+        applyShellGeometry();
+      }
+
+      document.documentElement.style.cursor = 'crosshair';
+      updateHud();
+      window.addEventListener('mousemove', onMouseMove, true);
+      window.addEventListener('click', onClick, true);
+      window.addEventListener('keydown', onKeyDown, true);
+    }
+
+    function stopPicker() {
+      if (!active) return;
+      active = false;
+      activeRequesterId = '';
+      document.documentElement.style.cursor = '';
+      window.removeEventListener('mousemove', onMouseMove, true);
+      window.removeEventListener('click', onClick, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      removeOverlay();
+    }
+
+    if (channel) {
+      channel.onmessage = (event) => {
+        try {
+          const msg = event.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.tabId && msg.tabId !== hostTabId) return;
+          if (msg.type === 'picker:start') startPicker(msg.requesterId);
+          else if (msg.type === 'picker:stop') {
+            stopPicker();
+            restoreChatIfAutoCollapsed();
+          } else if (msg.type === 'shell:toggle') {
+            autoCollapsedForPicker = false;
+            setMinimized(!shellState.minimized);
+          } else if (msg.type === 'shell:minimize') {
+            autoCollapsedForPicker = false;
+            setMinimized(true);
+          } else if (msg.type === 'shell:expand') {
+            autoCollapsedForPicker = false;
+            setMinimized(false);
+          }
+        } catch {}
+      };
+    }
+
+    createFloatingShell();
+
+    // ─── Live Page MCP Bridge (Console, DOM, Actions & Clean Screenshots) ───
+    const API_BASE = ${JSON.stringify(API_BASE)};
+    const consoleBuffer = [];
+    const MAX_LOGS = 100;
+
+    function pushLog(level, args) {
+      try {
+        const text = Array.from(args)
+          .map((a) => {
+            if (a instanceof Error) return a.stack || a.message;
+            if (typeof a === 'string') return a;
+            try { return JSON.stringify(a); } catch { return String(a); }
+          })
+          .join(' ')
+          .slice(0, 1000);
+        consoleBuffer.push({ level, text, timestamp: Date.now() });
+        if (consoleBuffer.length > MAX_LOGS) consoleBuffer.shift();
+      } catch {}
+    }
+
+    for (const level of ['log', 'warn', 'error']) {
+      const orig = console[level];
+      if (typeof orig === 'function') {
+        console[level] = function (...args) {
+          pushLog(level, args);
+          return orig.apply(this, args);
+        };
+      }
+    }
+
+    window.addEventListener('error', (ev) => {
+      pushLog('error', [ev.error || ev.message || 'Uncaught error']);
+    });
+    window.addEventListener('unhandledrejection', (ev) => {
+      pushLog('error', ['UnhandledRejection:', ev.reason]);
+    });
+
+    function shouldExcludeFromCapture(node) {
+      if (!node || node.nodeType !== 1) return false;
+      const el = node;
+      if (el.hasAttribute && el.hasAttribute('data-vite-claude-picker')) return true;
+      if (el.id === 'devframes-edge-panel' || el.id === 'devframes-anchor' || el.id === 'vite-devtools-dock') return true;
+      if (el.hasAttribute && el.hasAttribute('data-vite-devtools')) return true;
+      if (el.tagName && el.tagName.toLowerCase().includes('devframe')) return true;
+      return false;
+    }
+
+    function getCleanHtml(target, maxLength) {
+      const clone = target.cloneNode(true);
+      if (clone.querySelectorAll) {
+        for (const el of Array.from(clone.querySelectorAll('[data-vite-claude-picker], #devframes-edge-panel, #devframes-anchor, #vite-devtools-dock, [data-vite-devtools]'))) {
+          el.remove();
+        }
+      }
+      return (clone.outerHTML || '').replace(/\\s+/g, ' ').trim().slice(0, maxLength || 8000);
+    }
+
+    // ─── Animated Antigravity-Style Agent Cursor (Hover, Click Ripple, Active Frame) ───
+    let agentCursorEl = null;
+    let agentCursorTagEl = null;
+    let agentHoverRingEl = null;
+    let agentViewportFrameEl = null;
+    let agentCursorPos = { x: Math.round(window.innerWidth * 0.5), y: Math.round(window.innerHeight * 0.5) };
+    let lastHoveredByAgent = null;
+    let cursorHideTimer = null;
+
+    function ensureAgentCursor() {
+      if (!document.querySelector('style[data-vite-claude-picker="cursor-styles"]')) {
+        const st = document.createElement('style');
+        st.setAttribute('data-vite-claude-picker', 'cursor-styles');
+        st.textContent = \`
+          @keyframes vv-click-ripple {
+            0% { transform: translate(-50%, -50%) scale(0.25); opacity: 0.95; }
+            100% { transform: translate(-50%, -50%) scale(2.8); opacity: 0; }
+          }
+          [data-vite-claude-picker="agent-frame"] {
+            position: fixed;
+            inset: 0;
+            z-index: 2147483644;
+            pointer-events: none;
+            box-shadow: inset 0 0 0 2.5px rgba(65, 209, 255, 0.72), inset 0 0 22px rgba(189, 52, 254, 0.28);
+            opacity: 0;
+            transition: opacity 0.3s ease;
+          }
+          [data-vite-claude-picker="agent-cursor"] {
+            position: fixed;
+            top: 0;
+            left: 0;
+            z-index: 2147483647;
+            pointer-events: none;
+            opacity: 0;
+            transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease;
+            will-change: transform, opacity;
+            display: flex;
+            align-items: flex-start;
+            gap: 2px;
+            filter: drop-shadow(0 4px 12px rgba(0, 0, 0, 0.5));
+          }
+          [data-vite-claude-picker="agent-cursor-tag"] {
+            margin-top: 16px;
+            margin-left: -4px;
+            padding: 2px 8px;
+            border-radius: 999px;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.01em;
+            white-space: nowrap;
+            font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+            color: #ffffff;
+            background: linear-gradient(120deg, #3b82f6, #8b5cf6);
+            box-shadow: 0 3px 12px rgba(59, 130, 246, 0.5);
+          }
+          [data-vite-claude-picker="agent-hover-ring"] {
+            position: fixed;
+            z-index: 2147483645;
+            pointer-events: none;
+            border-radius: 8px;
+            border: 2px solid #41d1ff;
+            background: rgba(65, 209, 255, 0.12);
+            box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.2);
+            opacity: 0;
+            transition: all 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+            box-sizing: border-box;
+          }
+          [data-vite-claude-picker="agent-ripple"] {
+            position: fixed;
+            width: 28px;
+            height: 28px;
+            border-radius: 999px;
+            border: 2.5px solid #41d1ff;
+            background: rgba(139, 92, 246, 0.28);
+            z-index: 2147483647;
+            pointer-events: none;
+            animation: vv-click-ripple 0.48s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+          }
+        \`;
+        (document.head || document.documentElement).appendChild(st);
+      }
+
+      if (!agentViewportFrameEl || !agentViewportFrameEl.isConnected) {
+        agentViewportFrameEl = document.createElement('div');
+        agentViewportFrameEl.setAttribute('data-vite-claude-picker', 'agent-frame');
+        document.documentElement.appendChild(agentViewportFrameEl);
+      }
+
+      if (!agentHoverRingEl || !agentHoverRingEl.isConnected) {
+        agentHoverRingEl = document.createElement('div');
+        agentHoverRingEl.setAttribute('data-vite-claude-picker', 'agent-hover-ring');
+        document.documentElement.appendChild(agentHoverRingEl);
+      }
+
+      if (!agentCursorEl || !agentCursorEl.isConnected) {
+        agentCursorEl = document.createElement('div');
+        agentCursorEl.setAttribute('data-vite-claude-picker', 'agent-cursor');
+        agentCursorEl.innerHTML = \`
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="vv-cursor-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#41d1ff"/>
+                <stop offset="100%" stop-color="#8b5cf6"/>
+              </linearGradient>
+            </defs>
+            <path d="M4 2L20 11.5L12.6 13.4L9.2 21L4 2Z" fill="url(#vv-cursor-grad)" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+        \`;
+        agentCursorTagEl = document.createElement('span');
+        agentCursorTagEl.setAttribute('data-vite-claude-picker', 'agent-cursor-tag');
+        agentCursorTagEl.textContent = 'Vibetools';
+        agentCursorEl.appendChild(agentCursorTagEl);
+        agentCursorEl.style.transform = 'translate3d(' + agentCursorPos.x + 'px, ' + agentCursorPos.y + 'px, 0)';
+        document.documentElement.appendChild(agentCursorEl);
+        // Force layout so the very first glide animates smoothly instead of teleporting
+        void agentCursorEl.offsetWidth;
+      }
+    }
+
+    function scheduleCursorFade() {
+      if (cursorHideTimer) clearTimeout(cursorHideTimer);
+      cursorHideTimer = setTimeout(() => {
+        if (agentCursorEl) agentCursorEl.style.opacity = '0';
+        if (agentHoverRingEl) agentHoverRingEl.style.opacity = '0';
+        if (agentViewportFrameEl) agentViewportFrameEl.style.opacity = '0';
+      }, 3500);
+    }
+
+    function dispatchHoverChain(target, x, y) {
+      const common = { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window };
+      if (lastHoveredByAgent && lastHoveredByAgent !== target && lastHoveredByAgent.isConnected) {
+        try {
+          lastHoveredByAgent.dispatchEvent(new PointerEvent('pointerout', common));
+          lastHoveredByAgent.dispatchEvent(new PointerEvent('pointerleave', { ...common, bubbles: false }));
+          lastHoveredByAgent.dispatchEvent(new MouseEvent('mouseout', common));
+          lastHoveredByAgent.dispatchEvent(new MouseEvent('mouseleave', { ...common, bubbles: false }));
+        } catch {}
+      }
+      try {
+        target.dispatchEvent(new PointerEvent('pointerover', common));
+        target.dispatchEvent(new PointerEvent('pointerenter', { ...common, bubbles: false }));
+        target.dispatchEvent(new MouseEvent('mouseover', common));
+        target.dispatchEvent(new MouseEvent('mouseenter', { ...common, bubbles: false }));
+        target.dispatchEvent(new MouseEvent('mousemove', common));
+      } catch {}
+      lastHoveredByAgent = target;
+    }
+
+    async function glideAgentCursorTo(target, actionLabel) {
+      ensureAgentCursor();
+      if (agentCursorTagEl && actionLabel) {
+        agentCursorTagEl.textContent = actionLabel;
+      }
+      if (agentViewportFrameEl) {
+        agentViewportFrameEl.style.opacity = '1';
+      }
+      try {
+        target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      } catch {}
+      await new Promise((r) => setTimeout(r, 80));
+
+      const rect = target.getBoundingClientRect();
+      const x = Math.round(rect.left + rect.width / 2);
+      const y = Math.round(rect.top + rect.height / 2);
+
+      agentCursorEl.style.opacity = '1';
+      agentCursorPos = { x, y };
+      agentCursorEl.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0)';
+
+      agentHoverRingEl.style.left = rect.left - 3 + 'px';
+      agentHoverRingEl.style.top = rect.top - 3 + 'px';
+      agentHoverRingEl.style.width = rect.width + 6 + 'px';
+      agentHoverRingEl.style.height = rect.height + 6 + 'px';
+      agentHoverRingEl.style.opacity = '1';
+
+      await new Promise((r) => setTimeout(r, 420));
+      dispatchHoverChain(target, x, y);
+      scheduleCursorFade();
+      return { x, y };
+    }
+
+    function playClickRipple(x, y) {
+      const ripple = document.createElement('div');
+      ripple.setAttribute('data-vite-claude-picker', 'agent-ripple');
+      ripple.style.left = x + 'px';
+      ripple.style.top = y + 'px';
+      document.documentElement.appendChild(ripple);
+      if (agentCursorEl) {
+        agentCursorEl.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0) scale(0.86)';
+        setTimeout(() => {
+          if (agentCursorEl) {
+            agentCursorEl.style.transform = 'translate3d(' + x + 'px, ' + y + 'px, 0) scale(1)';
+          }
+        }, 120);
+      }
+      setTimeout(() => ripple.remove(), 460);
+    }
+
+    function findTargetElement(args, clickableOnly) {
+      let target = args && args.selector ? document.querySelector(args.selector) : null;
+      if (!target && args && args.text) {
+        const needle = String(args.text).toLowerCase();
+        const root = document.getElementById('root') || document.body;
+        const query = clickableOnly
+          ? 'button, a, [role="button"], input[type="submit"]'
+          : 'button, a, [role="button"], article, section, div, h1, h2, h3, p, span';
+        target =
+          Array.from(root.querySelectorAll(query)).find(
+            (el) =>
+              !isOwnOrDevToolsElement(el) &&
+              (el.innerText || el.textContent || '').toLowerCase().includes(needle),
+          ) || null;
+      }
+      if (!target || isOwnOrDevToolsElement(target)) return null;
+      return target;
+    }
+
+    async function executeBridgeTool(tool, args) {
+      if (tool === 'page_get_console_logs') {
+        const level = args && args.level ? args.level : 'all';
+        const limit = args && typeof args.limit === 'number' ? args.limit : 50;
+        const filtered = level === 'all' ? consoleBuffer : consoleBuffer.filter((l) => l.level === level);
+        return { count: filtered.length, logs: filtered.slice(-limit) };
+      }
+
+      if (tool === 'page_get_state') {
+        const root = document.getElementById('root') || document.body;
+        const interactives = Array.from(root.querySelectorAll('button, a, input, textarea, select, [role="button"]'))
+          .filter((el) => !isOwnOrDevToolsElement(el))
+          .slice(0, 40)
+          .map((el) => {
+            const r = el.getBoundingClientRect();
+            return {
+              tag: el.tagName.toLowerCase(),
+              selector: buildSelector(el),
+              reactComponent: getReactComponentName(el),
+              text: (el.innerText || el.value || el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 80),
+              rect: { w: Math.round(r.width), h: Math.round(r.height), x: Math.round(r.left), y: Math.round(r.top) },
+            };
+          });
+        const errorCount = consoleBuffer.filter((l) => l.level === 'error').length;
+        return {
+          url: window.location.href,
+          title: document.title,
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+          textPreview: (root.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 1500),
+          interactiveElements: interactives,
+          consoleErrors: errorCount,
+        };
+      }
+
+      if (tool === 'page_get_dom') {
+        const sel = args && args.selector ? args.selector : null;
+        const target = sel ? document.querySelector(sel) : (document.getElementById('root') || document.body);
+        if (!target) throw new Error('Element not found for selector: ' + sel);
+        const r = target.getBoundingClientRect();
+        return {
+          selector: sel || buildSelector(target),
+          reactComponent: getReactComponentName(target),
+          rect: { width: Math.round(r.width), height: Math.round(r.height), top: Math.round(r.top), left: Math.round(r.left) },
+          html: getCleanHtml(target, args && args.maxLength),
+        };
+      }
+
+      if (tool === 'page_hover') {
+        const target = findTargetElement(args, false);
+        if (!target) {
+          throw new Error('Element not found to hover');
+        }
+        const pos = await glideAgentCursorTo(target, 'Hovering');
+        return {
+          hovered: buildSelector(target),
+          text: (target.innerText || target.textContent || '').trim().slice(0, 120),
+          position: pos,
+        };
+      }
+
+      if (tool === 'page_click') {
+        const target = findTargetElement(args, true);
+        if (!target) {
+          throw new Error('Clickable element not found');
+        }
+        const shortText = (target.innerText || target.textContent || '').trim().slice(0, 18);
+        const pos = await glideAgentCursorTo(target, shortText ? 'Clicking ' + shortText : 'Clicking');
+        playClickRipple(pos.x, pos.y);
+        const beforeErrors = consoleBuffer.filter((l) => l.level === 'error').length;
+        target.click();
+        await new Promise((r) => setTimeout(r, 180));
+        const newErrors = consoleBuffer.filter((l) => l.level === 'error').slice(beforeErrors);
+        return {
+          clicked: buildSelector(target),
+          text: (target.innerText || target.textContent || '').trim().slice(0, 120),
+          newConsoleErrors: newErrors,
+        };
+      }
+
+      if (tool === 'page_type') {
+        const target = args && args.selector ? document.querySelector(args.selector) : null;
+        if (!target || isOwnOrDevToolsElement(target)) {
+          throw new Error('Input element not found: ' + (args && args.selector));
+        }
+        const pos = await glideAgentCursorTo(target, 'Typing');
+        playClickRipple(pos.x, pos.y);
+        target.focus();
+        const proto = target instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+        if (setter) setter.call(target, String(args.value ?? ''));
+        else target.value = String(args.value ?? '');
+        target.dispatchEvent(new Event('input', { bubbles: true }));
+        target.dispatchEvent(new Event('change', { bubbles: true }));
+        return { typedInto: buildSelector(target), value: target.value };
+      }
+
+      if (tool === 'page_scroll') {
+        if (args && args.scrollToSelector) {
+          const target = document.querySelector(args.scrollToSelector);
+          if (!target || isOwnOrDevToolsElement(target)) {
+            throw new Error('Element not found to scroll to: ' + args.scrollToSelector);
+          }
+          target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          await new Promise((r) => setTimeout(r, 350));
+          return {
+            scrolledTo: buildSelector(target),
+            scrollY: Math.round(window.scrollY),
+            scrollHeight: document.documentElement.scrollHeight,
+            viewportHeight: window.innerHeight,
+          };
+        }
+
+        const dir = (args && args.direction) || 'down';
+        const container = args && args.selector ? document.querySelector(args.selector) : null;
+        if (args && args.selector && (!container || isOwnOrDevToolsElement(container))) {
+          throw new Error('Scroll container not found: ' + args.selector);
+        }
+
+        if (container) {
+          const step = typeof args.amount === 'number' ? args.amount : Math.round(container.clientHeight * 0.75);
+          if (dir === 'top') container.scrollTo({ top: 0, behavior: 'smooth' });
+          else if (dir === 'bottom') container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+          else container.scrollBy({ top: dir === 'up' ? -step : step, behavior: 'smooth' });
+          await new Promise((r) => setTimeout(r, 350));
+          return {
+            container: buildSelector(container),
+            scrollTop: Math.round(container.scrollTop),
+            scrollHeight: container.scrollHeight,
+            clientHeight: container.clientHeight,
+            atBottom: container.scrollTop + container.clientHeight >= container.scrollHeight - 2,
+          };
+        }
+
+        const step = typeof args?.amount === 'number' ? args.amount : Math.round(window.innerHeight * 0.75);
+        if (dir === 'top') window.scrollTo({ top: 0, behavior: 'smooth' });
+        else if (dir === 'bottom') window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+        else window.scrollBy({ top: dir === 'up' ? -step : step, behavior: 'smooth' });
+        await new Promise((r) => setTimeout(r, 350));
+        return {
+          scrollY: Math.round(window.scrollY),
+          scrollHeight: document.documentElement.scrollHeight,
+          viewportHeight: window.innerHeight,
+          atBottom: window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2,
+        };
+      }
+
+      if (tool === 'page_screenshot') {
+        const sel = args && args.selector ? args.selector : null;
+        const target = sel ? document.querySelector(sel) : document.body;
+        if (!target) throw new Error('Element not found for screenshot: ' + sel);
+
+        const { domToPng } = await import('modern-screenshot');
+        const bg = getComputedStyle(document.body).backgroundColor || '#111114';
+        const dataUrl = await domToPng(target, {
+          backgroundColor: bg === 'rgba(0, 0, 0, 0)' ? '#111114' : bg,
+          scale: 1,
+          filter: (node) => !shouldExcludeFromCapture(node),
+        });
+        const commaIdx = dataUrl.indexOf(',');
+        const base64 = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+        const rect = target.getBoundingClientRect();
+        return {
+          base64,
+          mimeType: 'image/png',
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+          url: window.location.href,
+        };
+      }
+
+      throw new Error('Unknown page tool: ' + tool);
+    }
+
+    const reportTabMeta = (focused) => {
+      try {
+        fetch(API_BASE + '/bridge-meta', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            tabId: hostTabId,
+            url: window.location.href,
+            title: document.title || '',
+            width: window.innerWidth,
+            height: window.innerHeight,
+            focused: Boolean(focused),
+          }),
+          keepalive: true,
+        }).catch(() => {});
+      } catch {}
+    };
+
+    window.addEventListener('focus', () => reportTabMeta(true));
+    window.addEventListener('pointerdown', () => reportTabMeta(true), true);
+    window.addEventListener('resize', () => reportTabMeta(false));
+    window.addEventListener('popstate', () => reportTabMeta(false));
+    window.addEventListener('hashchange', () => reportTabMeta(false));
+    window.addEventListener('message', (e) => {
+      if (e.data && e.data.type === 'vibetools:claim-active') reportTabMeta(true);
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') reportTabMeta(true);
+    });
+
+    const bridgeQuery = new URLSearchParams({
+      tabId: hostTabId,
+      url: window.location.href,
+      title: document.title || '',
+      vw: String(window.innerWidth),
+      vh: String(window.innerHeight),
+    });
+    const bridgeEs = new EventSource(API_BASE + '/bridge?' + bridgeQuery.toString());
+    bridgeEs.onmessage = async (event) => {
+      try {
+        const payload = JSON.parse(event.data);
+        if (!payload || !payload.cmdId) return;
+        try {
+          const result = await executeBridgeTool(payload.tool, payload.args || {});
+          await fetch(API_BASE + '/bridge-result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cmdId: payload.cmdId, result }),
+          });
+        } catch (err) {
+          await fetch(API_BASE + '/bridge-result', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              cmdId: payload.cmdId,
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          });
+        }
+      } catch {}
+    };
+  } catch (err) {
+    console.warn('[vite-claude-devtools] host shell/picker init skipped:', err);
+  }
+})();
+`;
+}
