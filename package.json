@@ -1,7 +1,7 @@
 {
   "name": "vibecools",
   "version": "0.0.1",
-  "description": "Living, agent-crafted dev tools & isolated AI chat floating right inside Vite DevTools.",
+  "description": "Vite DevTools for the agentic age. Self-crafted tools & in-page AI chat powered by your local CLI harness over ACP.",
   "license": "MIT",
   "type": "module",
   "homepage": "https://vibecools.dev",

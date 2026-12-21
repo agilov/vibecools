@@ -7,7 +7,8 @@
 <h1 align="center">Vibecools</h1>
 
 <p align="center">
-  <strong>Living, agent-crafted dev tools & isolated AI chat — floating right inside Vite DevTools.</strong>
+  <strong>Vite DevTools for the agentic age.</strong><br />
+  Self-crafted tools &amp; in-page AI chat powered by your local CLI harness over ACP.
 </p>
 
 <p align="center">
