@@ -76,4 +76,55 @@ test.describe('Floating Shell, Folding & Shortcuts', () => {
     await page.locator('[data-vite-claude-picker="close-btn"]').click();
     await expect(shell).toBeHidden();
   });
+
+  test('docks to right and left edges, squeezes host page content, and folds sideways into edge tab', async ({
+    page,
+  }) => {
+    const { shell, dragBar } = await openVibecoolsPanel(page);
+    const dockBtn = page.locator('[data-vite-claude-picker="dock-btn"]');
+    const dockMenu = page.locator('[data-vite-claude-picker="dock-menu"]');
+
+    // 1. Dock right -> full-height right sidebar + squeezes documentElement via paddingRight
+    await dockBtn.click();
+    await expect(dockMenu).toBeVisible();
+    await dockMenu.locator('[data-dock-option="right"]').click();
+
+    await expect(shell).toHaveAttribute('data-dock', 'right');
+    await expect.poll(async () => Math.round((await shell.boundingBox())?.y ?? -1)).toBe(0);
+    await expect
+      .poll(() => page.evaluate(() => parseInt(getComputedStyle(document.documentElement).paddingRight, 10)))
+      .toBeGreaterThanOrEqual(320);
+
+    // 2. Fold sideways -> collapses to protruding 34px right edge tab & releases page padding
+    await page.locator('[data-vite-claude-picker="min-btn"]').click();
+    await expect(shell).toHaveAttribute('data-folded', 'true');
+    await expect.poll(async () => Math.round((await shell.boundingBox())?.width ?? 0)).toBe(34);
+    await expect
+      .poll(() => page.evaluate(() => parseInt(getComputedStyle(document.documentElement).paddingRight, 10)))
+      .toBe(0);
+
+    // 3. Click protruding edge tab -> expands right sidebar back & squeezes page again
+    await dragBar.click();
+    await expect(shell).toHaveAttribute('data-folded', 'false');
+    await expect
+      .poll(() => page.evaluate(() => parseInt(getComputedStyle(document.documentElement).paddingRight, 10)))
+      .toBeGreaterThanOrEqual(320);
+
+    // 4. Dock left -> pins to x=0, squeezes via paddingLeft
+    await dockBtn.click();
+    await dockMenu.locator('[data-dock-option="left"]').click();
+    await expect(shell).toHaveAttribute('data-dock', 'left');
+    await expect.poll(async () => Math.round((await shell.boundingBox())?.x ?? -1)).toBe(0);
+    await expect
+      .poll(() => page.evaluate(() => parseInt(getComputedStyle(document.documentElement).paddingLeft, 10)))
+      .toBeGreaterThanOrEqual(320);
+
+    // 5. Switch back to Floating window -> clears page padding
+    await dockBtn.click();
+    await dockMenu.locator('[data-dock-option="float"]').click();
+    await expect(shell).toHaveAttribute('data-dock', 'float');
+    await expect
+      .poll(() => page.evaluate(() => parseInt(getComputedStyle(document.documentElement).paddingLeft, 10)))
+      .toBe(0);
+  });
 });

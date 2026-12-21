@@ -72,7 +72,16 @@ export function getHostPickerScript(sessionToken: string): string {
 
     const shellState = loadShellState();
     if (typeof shellState.folded !== 'boolean') shellState.folded = false;
+    if (shellState.dock !== 'left' && shellState.dock !== 'right' && shellState.dock !== 'float') {
+      shellState.dock = 'float';
+    }
+    if (typeof shellState.dockW !== 'number' || !Number.isFinite(shellState.dockW)) {
+      shellState.dockW = 400;
+    }
     const FOLDED_SIZE = 32;
+    const SIDE_TAB_W = 34;
+    const SIDE_TAB_H = 38;
+    let isResizingShell = false;
     let autoCollapsedForPicker = false;
     let shellEl = null;
     let iframeEl = null;
@@ -81,7 +90,48 @@ export function getHostPickerScript(sessionToken: string): string {
     let titleGroupEl = null;
     let headerActionsEl = null;
     let starWrapEl = null;
+    let dockBtnIconEl = null;
+    let minBtnIconEl = null;
+    let minBtnLabelEl = null;
+    let dockMenuEl = null;
     let foldGlowTimer = null;
+    const origHtmlBoxSizing = document.documentElement.style.boxSizing;
+    const origHtmlPaddingLeft = document.documentElement.style.paddingLeft;
+    const origHtmlPaddingRight = document.documentElement.style.paddingRight;
+    const origHtmlTransition = document.documentElement.style.transition;
+
+    const DOCK_ICONS = {
+      float: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>',
+      left: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>',
+      right: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M15 3v18"/></svg>',
+    };
+    const FOLD_ICONS = {
+      float: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>',
+      left: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>',
+      right: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>',
+    };
+
+    function applyHostPageDockInset() {
+      try {
+        const docEl = document.documentElement;
+        const dock = shellState.dock;
+        const activeSide = !shellState.minimized && !shellState.folded && (dock === 'left' || dock === 'right');
+        if (!isResizingShell) {
+          docEl.style.transition = (origHtmlTransition ? origHtmlTransition + ', ' : '') + 'padding-left 180ms cubic-bezier(0.22, 1, 0.36, 1), padding-right 180ms cubic-bezier(0.22, 1, 0.36, 1)';
+        } else {
+          docEl.style.transition = origHtmlTransition;
+        }
+        if (activeSide) {
+          docEl.style.boxSizing = 'border-box';
+          docEl.style.paddingLeft = dock === 'left' ? shellState.dockW + 'px' : origHtmlPaddingLeft;
+          docEl.style.paddingRight = dock === 'right' ? shellState.dockW + 'px' : origHtmlPaddingRight;
+        } else {
+          docEl.style.boxSizing = origHtmlBoxSizing;
+          docEl.style.paddingLeft = origHtmlPaddingLeft;
+          docEl.style.paddingRight = origHtmlPaddingRight;
+        }
+      } catch {}
+    }
 
     function saveShellState() {
       try {
@@ -94,6 +144,8 @@ export function getHostPickerScript(sessionToken: string): string {
       const maxH = Math.max(MIN_H, window.innerHeight - 16);
       shellState.w = Math.min(maxW, Math.max(MIN_W, shellState.w));
       shellState.h = Math.min(maxH, Math.max(MIN_H, shellState.h));
+      const maxDockW = Math.max(MIN_W, Math.floor(window.innerWidth * 0.65));
+      shellState.dockW = Math.min(maxDockW, Math.max(MIN_W, shellState.dockW || 400));
       const effW = shellState.folded ? FOLDED_SIZE : shellState.w;
       const effH = shellState.folded ? FOLDED_SIZE : shellState.h;
       shellState.x = Math.min(Math.max(8, window.innerWidth - effW - 8), Math.max(8, shellState.x));
@@ -104,22 +156,69 @@ export function getHostPickerScript(sessionToken: string): string {
       if (!shellEl) return;
       clampShellState();
       const isFolded = Boolean(shellState.folded);
-      shellEl.style.left = shellState.x + 'px';
-      shellEl.style.top = shellState.y + 'px';
-      shellEl.style.width = (isFolded ? FOLDED_SIZE : shellState.w) + 'px';
-      shellEl.style.height = (isFolded ? FOLDED_SIZE : shellState.h) + 'px';
-      shellEl.style.borderRadius = isFolded ? '8px' : '12px';
+      const dock = shellState.dock || 'float';
+      const isSideDock = dock === 'left' || dock === 'right';
+      shellEl.setAttribute('data-dock', dock);
+      shellEl.setAttribute('data-folded', isFolded ? 'true' : 'false');
+
+      if (isSideDock) {
+        if (isFolded) {
+          shellEl.style.top = '16px';
+          shellEl.style.bottom = 'auto';
+          shellEl.style.left = dock === 'left' ? '0px' : 'auto';
+          shellEl.style.right = dock === 'right' ? '0px' : 'auto';
+          shellEl.style.width = SIDE_TAB_W + 'px';
+          shellEl.style.height = SIDE_TAB_H + 'px';
+          shellEl.style.borderRadius = dock === 'left' ? '0 10px 10px 0' : '10px 0 0 10px';
+          shellEl.style.border = '1px solid rgba(139, 92, 246, 0.45)';
+          if (dock === 'left') shellEl.style.borderLeft = 'none';
+          else shellEl.style.borderRight = 'none';
+          shellEl.style.boxShadow = '0 8px 24px rgba(0, 0, 0, 0.4)';
+        } else {
+          shellEl.style.top = '0px';
+          shellEl.style.bottom = '0px';
+          shellEl.style.left = dock === 'left' ? '0px' : 'auto';
+          shellEl.style.right = dock === 'right' ? '0px' : 'auto';
+          shellEl.style.width = shellState.dockW + 'px';
+          shellEl.style.height = '100vh';
+          shellEl.style.borderRadius = '0px';
+          shellEl.style.border = 'none';
+          if (dock === 'left') {
+            shellEl.style.borderRight = '1px solid rgba(139, 92, 246, 0.35)';
+          } else {
+            shellEl.style.borderLeft = '1px solid rgba(139, 92, 246, 0.35)';
+          }
+          shellEl.style.boxShadow = dock === 'left'
+            ? '6px 0 28px rgba(0, 0, 0, 0.32)'
+            : '-6px 0 28px rgba(0, 0, 0, 0.32)';
+        }
+      } else {
+        shellEl.style.right = 'auto';
+        shellEl.style.bottom = 'auto';
+        shellEl.style.left = shellState.x + 'px';
+        shellEl.style.top = shellState.y + 'px';
+        shellEl.style.width = (isFolded ? FOLDED_SIZE : shellState.w) + 'px';
+        shellEl.style.height = (isFolded ? FOLDED_SIZE : shellState.h) + 'px';
+        shellEl.style.borderRadius = isFolded ? '8px' : '12px';
+        shellEl.style.border = '1px solid rgba(139, 92, 246, 0.4)';
+        shellEl.style.boxShadow = '0 18px 48px rgba(0, 0, 0, 0.38)';
+      }
+
       shellEl.style.display = shellState.minimized ? 'none' : 'flex';
       if (iframeEl) {
         iframeEl.style.display = isFolded ? 'none' : 'block';
       }
       if (dragBarEl) {
-        dragBarEl.style.height = isFolded ? FOLDED_SIZE + 'px' : '36px';
+        dragBarEl.style.height = isFolded ? (isSideDock ? SIDE_TAB_H : FOLDED_SIZE) + 'px' : '36px';
         dragBarEl.style.padding = isFolded ? '0' : '0 10px 0 11px';
         dragBarEl.style.justifyContent = isFolded ? 'center' : 'space-between';
         dragBarEl.style.borderBottom = isFolded ? 'none' : '1px solid rgba(255, 255, 255, 0.06)';
-        dragBarEl.style.cursor = isFolded ? 'pointer' : 'grab';
-        dragBarEl.title = isFolded ? 'Click to expand Vibecools · Drag to move' : '';
+        dragBarEl.style.cursor = isFolded ? 'pointer' : isSideDock ? 'default' : 'grab';
+        dragBarEl.title = isFolded
+          ? isSideDock
+            ? 'Click to expand Vibecools'
+            : 'Click to expand Vibecools · Drag to move'
+          : '';
       }
       if (leftWrapEl) {
         leftWrapEl.style.flex = isFolded ? '0 0 auto' : '1';
@@ -135,11 +234,46 @@ export function getHostPickerScript(sessionToken: string): string {
         starWrapEl.style.transform = isFolded ? 'translateY(-1px) scale(1.16)' : 'scale(1)';
         starWrapEl.style.transition = 'transform 180ms ease';
       }
+      if (dockBtnIconEl) {
+        dockBtnIconEl.innerHTML = DOCK_ICONS[dock] || DOCK_ICONS.float;
+      }
+      if (minBtnIconEl) {
+        minBtnIconEl.innerHTML = FOLD_ICONS[dock] || FOLD_ICONS.float;
+      }
+      if (minBtnLabelEl) {
+        minBtnLabelEl.textContent = isSideDock ? 'Collapse' : 'Minimize';
+      }
+      if (dockMenuEl) {
+        dockMenuEl.querySelectorAll('[data-dock-option]').forEach((item) => {
+          item.setAttribute('data-selected', item.getAttribute('data-dock-option') === dock ? 'true' : 'false');
+        });
+      }
       const handles = shellEl.querySelectorAll('[data-vite-claude-picker^="resize-"]');
       handles.forEach((h) => {
-        h.style.display = isFolded ? 'none' : 'block';
+        if (isFolded) {
+          h.style.display = 'none';
+          return;
+        }
+        const role = h.getAttribute('data-vite-claude-picker');
+        if (dock === 'left') {
+          h.style.display = role === 'resize-e' ? 'block' : 'none';
+        } else if (dock === 'right') {
+          h.style.display = role === 'resize-w' ? 'block' : 'none';
+        } else {
+          h.style.display = 'block';
+        }
       });
+      applyHostPageDockInset();
       saveShellState();
+    }
+
+    function setDockMode(nextDock) {
+      if (nextDock !== 'float' && nextDock !== 'left' && nextDock !== 'right') return;
+      shellState.dock = nextDock;
+      shellState.folded = false;
+      shellState.minimized = false;
+      if (dockMenuEl) dockMenuEl.style.display = 'none';
+      applyShellGeometry();
     }
 
     function pulseFoldedSquare() {
@@ -619,6 +753,53 @@ export function getHostPickerScript(sessionToken: string): string {
             -webkit-box-orient: vertical;
             overflow: hidden;
           }
+          .vv-dock-menu {
+            position: absolute;
+            top: 40px;
+            right: 12px;
+            z-index: 30;
+            min-width: 148px;
+            padding: 4px;
+            border-radius: 9px;
+            border: 1px solid rgba(255, 255, 255, 0.1);
+            background: rgba(20, 20, 26, 0.98);
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+            display: none;
+            flex-direction: column;
+            gap: 2px;
+          }
+          .vv-dock-opt {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            width: 100%;
+            padding: 6px 8px;
+            border: none;
+            border-radius: 6px;
+            background: transparent;
+            color: #d4d4d8;
+            font-size: 12px;
+            font-weight: 500;
+            text-align: left;
+            cursor: pointer;
+            transition: background 120ms ease, color 120ms ease;
+          }
+          .vv-dock-opt:hover {
+            background: rgba(255, 255, 255, 0.08);
+            color: #fff;
+          }
+          .vv-dock-opt[data-selected='true'] {
+            background: rgba(139, 92, 246, 0.18);
+            color: #e9d5ff;
+          }
+          .vv-dock-opt-check {
+            margin-left: auto;
+            opacity: 0;
+            color: #a78bfa;
+          }
+          .vv-dock-opt[data-selected='true'] .vv-dock-opt-check {
+            opacity: 1;
+          }
           @keyframes vv-toast-in {
             from { opacity: 0; transform: translateY(-4px) scale(0.98); }
             to { opacity: 1; transform: translateY(0) scale(1); }
@@ -985,11 +1166,59 @@ export function getHostPickerScript(sessionToken: string): string {
         } catch {}
       });
 
-      const { btn: minBtn } = makeHeaderBtn(
+      const { btn: dockBtn, iconWrap: dockIconWrap } = makeHeaderBtn(
+        'dock-btn',
+        'Layout',
+        DOCK_ICONS[shellState.dock] || DOCK_ICONS.float,
+      );
+      dockBtnIconEl = dockIconWrap;
+
+      const dockMenu = document.createElement('div');
+      dockMenuEl = dockMenu;
+      dockMenu.className = 'vv-dock-menu';
+      dockMenu.setAttribute('data-vite-claude-picker', 'dock-menu');
+      dockMenu.setAttribute('role', 'menu');
+      const dockItems = [
+        { id: 'float', label: 'Floating window', icon: DOCK_ICONS.float },
+        { id: 'left', label: 'Dock left', icon: DOCK_ICONS.left },
+        { id: 'right', label: 'Dock right', icon: DOCK_ICONS.right },
+      ];
+      for (const item of dockItems) {
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = 'vv-dock-opt';
+        opt.setAttribute('role', 'menuitem');
+        opt.setAttribute('data-dock-option', item.id);
+        opt.setAttribute('data-selected', shellState.dock === item.id ? 'true' : 'false');
+        opt.innerHTML =
+          item.icon +
+          '<span>' + item.label + '</span>' +
+          '<svg class="vv-dock-opt-check" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+        opt.addEventListener('pointerdown', (e) => e.stopPropagation());
+        opt.addEventListener('click', (e) => {
+          e.stopPropagation();
+          setDockMode(item.id);
+        });
+        dockMenu.appendChild(opt);
+      }
+
+      dockBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        dockMenu.style.display = dockMenu.style.display === 'flex' ? 'none' : 'flex';
+      });
+      window.addEventListener('pointerdown', (e) => {
+        if (dockMenu.style.display === 'flex' && !dockMenu.contains(e.target) && !dockBtn.contains(e.target)) {
+          dockMenu.style.display = 'none';
+        }
+      });
+
+      const { btn: minBtn, iconWrap: minIconWrap } = makeHeaderBtn(
         'min-btn',
         'Minimize',
-        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h14"/></svg>',
+        FOLD_ICONS[shellState.dock] || FOLD_ICONS.float,
       );
+      minBtnIconEl = minIconWrap;
+      minBtnLabelEl = minBtn.querySelector('.vv-hdr-btn-label');
       minBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         autoCollapsedForPicker = false;
@@ -1051,6 +1280,7 @@ export function getHostPickerScript(sessionToken: string): string {
 
       headerActions.appendChild(toolsBtn);
       headerActions.appendChild(newThreadBtn);
+      headerActions.appendChild(dockBtn);
       headerActions.appendChild(minBtn);
       headerActions.appendChild(closeBtn);
 
@@ -1104,10 +1334,18 @@ export function getHostPickerScript(sessionToken: string): string {
         } catch {}
       });
 
-      // Drag behavior (and single-click unfold when folded into 40x40 square tile)
+      // Drag behavior (float mode) and single-click unfold (folded square or protruding side tab)
       dragBar.addEventListener('pointerdown', (e) => {
         try {
           if (e.button !== 0) return;
+          if (shellState.dock !== 'float') {
+            if (shellState.folded) {
+              e.preventDefault();
+              autoCollapsedForPicker = false;
+              setFolded(false);
+            }
+            return;
+          }
           e.preventDefault();
           dragBar.setAttribute('data-dragging', 'true');
           dragBar.style.cursor = 'grabbing';
@@ -1159,6 +1397,7 @@ export function getHostPickerScript(sessionToken: string): string {
       });
 
       shellEl.appendChild(dragBar);
+      shellEl.appendChild(dockMenu);
       shellEl.appendChild(newToolToastEl);
       shellEl.appendChild(iframeEl);
 
@@ -1190,6 +1429,7 @@ export function getHostPickerScript(sessionToken: string): string {
             e.preventDefault();
             e.stopPropagation();
             if (iframeEl) iframeEl.style.pointerEvents = 'none';
+            isResizingShell = true;
             const startX = e.clientX;
             const startY = e.clientY;
             const orig = { ...shellState };
@@ -1197,23 +1437,31 @@ export function getHostPickerScript(sessionToken: string): string {
             const onMove = (ev) => {
               const dx = ev.clientX - startX;
               const dy = ev.clientY - startY;
-              if (dir.includes('e')) shellState.w = Math.max(MIN_W, orig.w + dx);
-              if (dir.includes('s')) shellState.h = Math.max(MIN_H, orig.h + dy);
-              if (dir.includes('w')) {
-                const nextW = Math.max(MIN_W, orig.w - dx);
-                shellState.x = orig.x + (orig.w - nextW);
-                shellState.w = nextW;
-              }
-              if (dir.includes('n')) {
-                const nextH = Math.max(MIN_H, orig.h - dy);
-                shellState.y = orig.y + (orig.h - nextH);
-                shellState.h = nextH;
+              if (shellState.dock === 'left' && dir === 'e') {
+                shellState.dockW = Math.max(MIN_W, orig.dockW + dx);
+              } else if (shellState.dock === 'right' && dir === 'w') {
+                shellState.dockW = Math.max(MIN_W, orig.dockW - dx);
+              } else {
+                if (dir.includes('e')) shellState.w = Math.max(MIN_W, orig.w + dx);
+                if (dir.includes('s')) shellState.h = Math.max(MIN_H, orig.h + dy);
+                if (dir.includes('w')) {
+                  const nextW = Math.max(MIN_W, orig.w - dx);
+                  shellState.x = orig.x + (orig.w - nextW);
+                  shellState.w = nextW;
+                }
+                if (dir.includes('n')) {
+                  const nextH = Math.max(MIN_H, orig.h - dy);
+                  shellState.y = orig.y + (orig.h - nextH);
+                  shellState.h = nextH;
+                }
               }
               applyShellGeometry();
             };
 
             const onUp = () => {
+              isResizingShell = false;
               if (iframeEl) iframeEl.style.pointerEvents = 'auto';
+              applyHostPageDockInset();
               window.removeEventListener('pointermove', onMove, true);
               window.removeEventListener('pointerup', onUp, true);
             };
