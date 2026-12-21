@@ -555,6 +555,74 @@ export function getHostPickerScript(sessionToken: string): string {
           .vv-hdr-btn[data-active='true'] {
             color: #a78bfa;
           }
+          .vv-hdr-btn[data-new-tool-pulse='true'] {
+            color: #ddd6fe;
+            background: rgba(139, 92, 246, 0.22);
+            animation: vv-tools-glow 1.35s ease-in-out infinite;
+          }
+          @keyframes vv-tools-glow {
+            0%, 100% {
+              box-shadow: 0 0 0 1px rgba(167, 139, 250, 0.45), 0 0 8px rgba(139, 92, 246, 0.35);
+            }
+            50% {
+              box-shadow: 0 0 0 1px rgba(196, 181, 253, 0.9), 0 0 16px rgba(139, 92, 246, 0.72);
+            }
+          }
+          .vv-new-tool-toast {
+            position: absolute;
+            top: 42px;
+            right: 12px;
+            z-index: 25;
+            max-width: 268px;
+            padding: 9px 11px;
+            border-radius: 9px;
+            border: 1px solid rgba(167, 139, 250, 0.5);
+            background: rgba(20, 20, 26, 0.96);
+            box-shadow: 0 12px 30px rgba(0, 0, 0, 0.48), 0 0 16px rgba(139, 92, 246, 0.24);
+            color: #f4f4f5;
+            text-align: left;
+            cursor: pointer;
+            display: none;
+            flex-direction: column;
+            gap: 3px;
+            animation: vv-toast-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+            transition: border-color 140ms ease, background 140ms ease, transform 140ms ease;
+          }
+          .vv-new-tool-toast:hover {
+            border-color: rgba(196, 181, 253, 0.8);
+            background: rgba(28, 26, 38, 0.98);
+            transform: translateY(-1px);
+          }
+          .vv-new-tool-toast-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #f4f4f5;
+          }
+          .vv-new-tool-toast-tag {
+            font-size: 10px;
+            font-weight: 600;
+            color: #c4b5fd;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            flex-shrink: 0;
+          }
+          .vv-new-tool-toast-desc {
+            font-size: 11px;
+            line-height: 1.38;
+            color: #a1a1aa;
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+          }
+          @keyframes vv-toast-in {
+            from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+            to { opacity: 1; transform: translateY(0) scale(1); }
+          }
           .vv-hdr-btn:focus-visible {
             box-shadow: 0 0 0 1.5px rgba(139, 92, 246, 0.8);
           }
@@ -819,10 +887,88 @@ export function getHostPickerScript(sessionToken: string): string {
       toolsDot.className = 'vv-hdr-dot';
       toolsDot.setAttribute('data-vite-claude-picker', 'tools-dot');
       toolsIconWrap.appendChild(toolsDot);
+      const newToolToastEl = document.createElement('button');
+      newToolToastEl.type = 'button';
+      newToolToastEl.className = 'vv-new-tool-toast';
+      newToolToastEl.setAttribute('data-vite-claude-picker', 'new-tool-toast');
+      let activeToastToolId = null;
+      let toastTimer = null;
+      let toastHovered = false;
+
+      const hideNewToolToast = () => {
+        if (toastTimer) {
+          clearTimeout(toastTimer);
+          toastTimer = null;
+        }
+        activeToastToolId = null;
+        newToolToastEl.style.display = 'none';
+        toolsBtn.removeAttribute('data-new-tool-pulse');
+      };
+
+      const scheduleHideToast = (ms) => {
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          if (!toastHovered) hideNewToolToast();
+        }, ms);
+      };
+
+      const showNewToolToast = (toolId, title, description) => {
+        activeToastToolId = toolId;
+        newToolToastEl.innerHTML = '';
+        const head = document.createElement('span');
+        head.className = 'vv-new-tool-toast-head';
+        const nameEl = document.createElement('span');
+        nameEl.textContent = title || toolId;
+        const tagEl = document.createElement('span');
+        tagEl.className = 'vv-new-tool-toast-tag';
+        tagEl.textContent = 'New tool →';
+        head.appendChild(nameEl);
+        head.appendChild(tagEl);
+        newToolToastEl.appendChild(head);
+        if (description) {
+          const desc = document.createElement('span');
+          desc.className = 'vv-new-tool-toast-desc';
+          desc.textContent = description;
+          newToolToastEl.appendChild(desc);
+        }
+        newToolToastEl.style.display = 'flex';
+        toolsBtn.setAttribute('data-new-tool-pulse', 'true');
+        scheduleHideToast(5000);
+      };
+
+      newToolToastEl.addEventListener('mouseenter', () => {
+        toastHovered = true;
+        if (toastTimer) {
+          clearTimeout(toastTimer);
+          toastTimer = null;
+        }
+      });
+      newToolToastEl.addEventListener('mouseleave', () => {
+        toastHovered = false;
+        scheduleHideToast(2000);
+      });
+      newToolToastEl.addEventListener('pointerdown', (e) => e.stopPropagation());
+      newToolToastEl.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const tid = activeToastToolId;
+        hideNewToolToast();
+        try {
+          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage(
+            { type: 'vibetools:open-tool', toolId: tid },
+            HOST_ORIGIN,
+          );
+        } catch {}
+      });
+
       toolsBtn.addEventListener('click', (e) => {
         e.stopPropagation();
+        const tid = activeToastToolId;
+        hideNewToolToast();
         try {
-          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage({ type: 'vibetools:toggle-tools-view' }, HOST_ORIGIN);
+          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage(
+            tid ? { type: 'vibetools:open-tool', toolId: tid } : { type: 'vibetools:toggle-tools-view' },
+            HOST_ORIGIN,
+          );
         } catch {}
       });
 
@@ -863,10 +1009,18 @@ export function getHostPickerScript(sessionToken: string): string {
 
       window.addEventListener('message', (e) => {
         try {
-          if (!e.data || e.data.type !== 'vibetools:threads-badge') return;
+          if (!e.data) return;
           if (iframeEl && e.source !== iframeEl.contentWindow) return;
+          if (e.data.type === 'vibetools:new-tool-toast') {
+            if (!shellState.minimized && !shellState.folded) {
+              showNewToolToast(e.data.toolId, e.data.title, e.data.description);
+            }
+            return;
+          }
+          if (e.data.type !== 'vibetools:threads-badge') return;
           const mode = e.data.headerMode || 'static'; // 'static' | 'single' | 'multi'
           const inTools = Boolean(e.data.toolsViewOpen);
+          if (inTools) hideNewToolToast();
           titleGroup.setAttribute('data-mode', inTools ? 'static' : mode);
           titleGroup.setAttribute('data-open', !inTools && e.data.popoverOpen ? 'true' : 'false');
           if (!headerRenameActive) {
@@ -1005,6 +1159,7 @@ export function getHostPickerScript(sessionToken: string): string {
       });
 
       shellEl.appendChild(dragBar);
+      shellEl.appendChild(newToolToastEl);
       shellEl.appendChild(iframeEl);
 
       // 8-direction resize handles

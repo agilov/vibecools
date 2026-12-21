@@ -243,7 +243,7 @@ function buildProviders(): Record<string, AcpProviderSpec> {
   };
 }
 
-export function getAcpProvider(id = process.env.AGENT_PROVIDER || 'agy'): AcpProviderSpec {
+export function getAcpProvider(id?: string): AcpProviderSpec {
   if (process.env.VIBECOOLS_TEST_AGENT) {
     const requestedId =
       id === 'claude' ? 'claude' : id === 'codex' ? 'codex' : id === 'agy' ? 'agy' : 'mock';
@@ -281,7 +281,8 @@ export function getAcpProvider(id = process.env.AGENT_PROVIDER || 'agy'): AcpPro
     };
   }
   const providers = buildProviders();
-  return providers[id] ?? providers.agy;
+  const effectiveId = id || process.env.AGENT_PROVIDER || 'agy';
+  return providers[effectiveId] ?? providers.agy;
 }
 
 export function listAcpProviders(): AcpProviderSpec[] {

@@ -12,9 +12,10 @@ const LOCAL_TOOLS_DIR = path.resolve(process.cwd(), '.vibecools/local');
 const DEMO_TOOL_FILE = path.join(LOCAL_TOOLS_DIR, 'e2e-demo.tool.tsx');
 const DEMO_SERVER_FILE = path.join(LOCAL_TOOLS_DIR, 'e2e-demo.server.ts');
 const BROKEN_TOOL_FILE = path.join(LOCAL_TOOLS_DIR, 'e2e-broken.tool.tsx');
+const TOAST_TOOL_FILE = path.join(LOCAL_TOOLS_DIR, 'e2e-toast.tool.tsx');
 
 function cleanupTempTools() {
-  for (const f of [DEMO_TOOL_FILE, DEMO_SERVER_FILE, BROKEN_TOOL_FILE]) {
+  for (const f of [DEMO_TOOL_FILE, DEMO_SERVER_FILE, BROKEN_TOOL_FILE, TOAST_TOOL_FILE]) {
     try {
       if (existsSync(f)) rmSync(f, { force: true });
     } catch {
@@ -180,5 +181,48 @@ export default defineTool({
     // Should switch to Chat view and send the crash-fix prompt with file mention to the agent
     await expect(frame.locator('.dt-msg-user').last()).toContainText('Fix this Vibecool tool crash');
     await expect(frame.locator('.dt-msg-assistant').last()).toContainText('e2e-broken.tool.tsx');
+  });
+
+  test('highlights Tools icon with clickable tooltip when a new tool is created while on Chat view', async ({
+    page,
+  }) => {
+    mkdirSync(LOCAL_TOOLS_DIR, { recursive: true });
+    const { frame } = await openVibecoolsPanel(page);
+    // Ensure we are on Chat view (not Tools)
+    await expect(frame.locator('.dt-composer-editor')).toBeVisible();
+
+    // Create a brand-new local tool on disk while user is looking at Chat
+    writeFileSync(
+      TOAST_TOOL_FILE,
+      `import { defineTool } from 'virtual:vibecools-sdk';
+
+export default defineTool({
+  id: 'e2e-toast',
+  title: 'Fresh Toast Tool',
+  description: 'Verifies live header toast and highlight jump.',
+  category: 'Debug',
+  render(ctx) {
+    return <ctx.ui.Badge tone="accent">Fresh</ctx.ui.Badge>;
+  },
+});\n`,
+      'utf8',
+    );
+
+    // Header tooltip appears on host shell with tool title + description & glowing Tools icon
+    const toast = page.locator('[data-vite-claude-picker="new-tool-toast"]');
+    await expect(toast).toBeVisible({ timeout: 10_000 });
+    await expect(toast).toContainText('Fresh Toast Tool');
+    await expect(toast).toContainText('Verifies live header toast');
+    await expect(page.locator('[data-vite-claude-picker="tools-btn"]')).toHaveAttribute(
+      'data-new-tool-pulse',
+      'true',
+    );
+
+    // Clicking the tooltip jumps straight to the Tools view and highlights the new tool
+    await toast.click();
+    await expect(toast).toBeHidden();
+    const freshTile = frame.locator('.vc-compact-tile', { hasText: 'Fresh Toast Tool' });
+    await expect(freshTile).toBeVisible();
+    await expect(freshTile).toHaveAttribute('data-just-created', 'true');
   });
 });

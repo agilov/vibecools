@@ -1,5 +1,5 @@
 /// <reference types="@vitejs/devtools-kit" />
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, watch } from 'node:fs';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -142,6 +142,16 @@ export function vibecools(_options: VibecoolsPluginOptions = {}): Plugin {
     name: 'vite-plugin-vibecools',
     apply: 'serve',
 
+    config() {
+      return {
+        server: {
+          watch: {
+            ignored: ['**/.vibecools/**'],
+          },
+        },
+      };
+    },
+
     configResolved(config) {
       pluginRootDir = config.root;
       if (!vibecoolsMgr) {
@@ -233,13 +243,12 @@ export function vibecools(_options: VibecoolsPluginOptions = {}): Plugin {
       vibecoolsMgr = vibecools;
       mcpServer.setVibecoolsManager(vibecools);
 
-      // Watch .vibecools/ for newly added/removed/edited tools and push targeted HMR (debounced)
+      // Watch .vibecools/ with our own fs.watch (Vite ignores .vibecools/** so adding/removing
+      // tools never triggers a disruptive full-page reload on the host app or panel iframe)
       vibecools.ensureDirs();
       const vibecoolsDir = vibecools.getBaseDir();
-      server.watcher.add(vibecoolsDir);
       let toolsNotifyTimer: ReturnType<typeof setTimeout> | null = null;
-      const notifyToolsChanged = (filePath: string) => {
-        if (!filePath.startsWith(vibecoolsDir)) return;
+      const notifyToolsChanged = (changedAbsPath?: string) => {
         if (toolsNotifyTimer) clearTimeout(toolsNotifyTimer);
         toolsNotifyTimer = setTimeout(() => {
           toolsNotifyTimer = null;
@@ -247,9 +256,9 @@ export function vibecools(_options: VibecoolsPluginOptions = {}): Plugin {
           if (regMod) {
             server.moduleGraph.invalidateModule(regMod);
           }
-          const fileMod = server.moduleGraph.getModuleById(filePath);
-          if (fileMod) {
-            server.moduleGraph.invalidateModule(fileMod);
+          if (changedAbsPath) {
+            const fileMod = server.moduleGraph.getModuleById(changedAbsPath);
+            if (fileMod) server.moduleGraph.invalidateModule(fileMod);
           }
           server.ws.send({
             type: 'custom',
@@ -258,19 +267,19 @@ export function vibecools(_options: VibecoolsPluginOptions = {}): Plugin {
           });
         }, 60);
       };
-      server.watcher.on('add', notifyToolsChanged);
-      server.watcher.on('unlink', notifyToolsChanged);
-      server.watcher.on('change', (filePath) => {
-        if (!filePath.startsWith(vibecoolsDir)) return;
-        // Also invalidate SSR module cache for .server.ts edits
-        const ssrMod = server.moduleGraph.getModuleById(filePath);
-        if (ssrMod) server.moduleGraph.invalidateModule(ssrMod);
-        server.ws.send({
-          type: 'custom',
-          event: 'vibecools:updated',
-          data: { tools: vibecools.listTools() },
+
+      let toolsFsWatcher: ReturnType<typeof watch> | null = null;
+      try {
+        toolsFsWatcher = watch(vibecoolsDir, { recursive: true }, (_eventType, filename) => {
+          const abs = filename ? path.join(vibecoolsDir, String(filename)) : undefined;
+          notifyToolsChanged(abs);
         });
-      });
+      } catch {
+        server.watcher.add(vibecoolsDir);
+        server.watcher.on('add', (p) => { if (p.startsWith(vibecoolsDir)) notifyToolsChanged(p); });
+        server.watcher.on('unlink', (p) => { if (p.startsWith(vibecoolsDir)) notifyToolsChanged(p); });
+        server.watcher.on('change', (p) => { if (p.startsWith(vibecoolsDir)) notifyToolsChanged(p); });
+      }
 
       const getMcpUrl = (): string | null => {
         const addr = server.httpServer?.address();
@@ -285,6 +294,7 @@ export function vibecools(_options: VibecoolsPluginOptions = {}): Plugin {
       const getProjectFiles = createProjectFileIndex(server.config.root);
 
       server.httpServer?.once('close', () => {
+        toolsFsWatcher?.close();
         threadRegistry.dispose();
         mcpServer.dispose();
         registry = null;

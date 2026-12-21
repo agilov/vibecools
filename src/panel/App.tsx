@@ -53,7 +53,11 @@ import {
   type RichChipComposerHandle,
 } from './components/RichChipComposer';
 import { ToolCallCard } from './components/ToolCallCard';
-import { ToolsPanel } from './components/ToolsPanel';
+import {
+  ToolsPanel,
+  getLatestVibecools,
+  subscribeVibecoolsRegistry,
+} from './components/ToolsPanel';
 
 const IS_MAC =
   typeof navigator !== 'undefined' &&
@@ -436,6 +440,60 @@ export function DevToolsChatApp() {
     }
   }, [activeView]);
   const [hasNewTool, setHasNewTool] = useState(false);
+  const [highlightedToolId, setHighlightedToolId] = useState<string | null>(null);
+  const activeViewRef = useRef<'chat' | 'tools'>(activeView);
+  activeViewRef.current = activeView;
+  const knownToolIdsRef = useRef<Set<string>>(
+    new Set(getLatestVibecools().map((t) => t.meta.id)),
+  );
+
+  // Detect newly created Vibecools tools live (and across Vite full-reloads via sessionStorage)
+  useEffect(() => {
+    const KNOWN_KEY = '__vibecools_known_tool_ids__';
+    const notifyIfNew = (nextTools: ReturnType<typeof getLatestVibecools>, prevSet: Set<string>) => {
+      const added = nextTools.filter((t) => !prevSet.has(t.meta.id));
+      const nextSet = new Set(nextTools.map((t) => t.meta.id));
+      knownToolIdsRef.current = nextSet;
+      try {
+        sessionStorage.setItem(KNOWN_KEY, JSON.stringify([...nextSet]));
+      } catch {}
+      if (added.length === 0) return;
+
+      const newest = added[added.length - 1];
+      setHighlightedToolId(newest.meta.id);
+
+      if (activeViewRef.current !== 'tools') {
+        setHasNewTool(true);
+        try {
+          window.parent?.postMessage(
+            {
+              type: 'vibetools:new-tool-toast',
+              toolId: newest.meta.id,
+              title: newest.definition?.title || newest.meta.id,
+              description: newest.definition?.description || '',
+            },
+            window.location.origin,
+          );
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    try {
+      const stored = sessionStorage.getItem(KNOWN_KEY);
+      if (stored) {
+        const prev = new Set<string>(JSON.parse(stored) as string[]);
+        notifyIfNew(getLatestVibecools(), prev);
+      } else {
+        sessionStorage.setItem(KNOWN_KEY, JSON.stringify([...knownToolIdsRef.current]));
+      }
+    } catch {}
+
+    return subscribeVibecoolsRegistry((nextTools) => {
+      notifyIfNew(nextTools, knownToolIdsRef.current);
+    });
+  }, []);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readStoredThreadId());
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [threadsOpen, setThreadsOpen] = useState(false);
@@ -630,6 +688,13 @@ export function DevToolsChatApp() {
           if (next === 'tools') setHasNewTool(false);
           return next;
         });
+      } else if (e.data.type === 'vibetools:open-tool') {
+        setThreadsOpen(false);
+        setActiveView('tools');
+        setHasNewTool(false);
+        if (typeof e.data.toolId === 'string' && e.data.toolId) {
+          setHighlightedToolId(e.data.toolId);
+        }
       } else if (e.data.type === 'vibetools:toggle-threads') {
         setActiveView('chat');
         setThreadsOpen((prev) => !prev);
@@ -1459,6 +1524,8 @@ export function DevToolsChatApp() {
             onNewTool={handleNewTool}
             onEditTool={handleEditTool}
             onFixToolError={handleFixToolError}
+            highlightedToolId={highlightedToolId}
+            onClearHighlight={() => setHighlightedToolId(null)}
           />
         ) : needsProviderOnboarding && (isEmptySession || showOnboardingOverride) ? (
           <div className="dt-welcome-stage">

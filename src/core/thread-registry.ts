@@ -71,7 +71,9 @@ export class ThreadRegistry extends EventEmitter {
     this.storePath = path.join(cwd, 'node_modules', '.vite', 'vibecools-threads.json');
     this.getBaseMcpUrl = getBaseMcpUrl;
     this.onThreadDisposed = onThreadDisposed;
-    this.loadFromDisk();
+    if (!process.env.VIBECOOLS_TEST_AGENT) {
+      this.loadFromDisk();
+    }
     if (this.threads.size === 0) {
       this.createThread();
     }
@@ -127,6 +129,7 @@ export class ThreadRegistry extends EventEmitter {
   }
 
   private flushToDisk(): void {
+    if (process.env.VIBECOOLS_TEST_AGENT) return;
     try {
       const dir = path.dirname(this.storePath);
       mkdirSync(dir, { recursive: true });

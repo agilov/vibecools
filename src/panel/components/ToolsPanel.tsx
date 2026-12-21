@@ -27,6 +27,17 @@ import { vibecools as initialVibecools, type LoadedVibecool } from 'virtual:vibe
 const registryListeners = new Set<(tools: LoadedVibecool[]) => void>();
 let latestRegistry: LoadedVibecool[] = initialVibecools;
 
+export function getLatestVibecools(): LoadedVibecool[] {
+  return latestRegistry;
+}
+
+export function subscribeVibecoolsRegistry(fn: (tools: LoadedVibecool[]) => void): () => void {
+  registryListeners.add(fn);
+  return () => {
+    registryListeners.delete(fn);
+  };
+}
+
 if (import.meta.hot) {
   import.meta.hot.accept('virtual:vibecools-registry', (newMod) => {
     const next = (newMod?.vibecools ?? newMod?.default) as LoadedVibecool[] | undefined;
@@ -308,6 +319,8 @@ interface ToolsPanelProps {
   onEditTool: (meta: VibecoolMeta) => void;
   onFixToolError: (meta: VibecoolMeta, errorText: string) => void;
   onToolsCountChange?: (count: number) => void;
+  highlightedToolId?: string | null;
+  onClearHighlight?: () => void;
 }
 
 export function ToolsPanel({
@@ -315,6 +328,8 @@ export function ToolsPanel({
   onEditTool,
   onFixToolError,
   onToolsCountChange,
+  highlightedToolId,
+  onClearHighlight,
 }: ToolsPanelProps) {
   const [items, setItems] = useState<LoadedVibecool[]>(() => latestRegistry);
   const [order, setOrder] = useState<string[]>([]);
@@ -323,6 +338,39 @@ export function ToolsPanel({
   const [pendingDelete, setPendingDelete] = useState<LoadedVibecool | null>(null);
   const [draggedId, setDraggedId] = useState<string | null>(null);
   const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const highlightHoveredRef = useRef(false);
+  const highlightTimerRef = useRef<number | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+
+  // Scroll newly created tool into view and auto-clear highlight after 5s (paused while hovered)
+  useEffect(() => {
+    if (!highlightedToolId) return;
+    setSelectedCategory('All');
+    const raf = requestAnimationFrame(() => {
+      const el = listRef.current?.querySelector<HTMLElement>(
+        `[data-tool-id="${CSS.escape(highlightedToolId)}"]`,
+      );
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+
+    const startTimer = (ms: number) => {
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+      highlightTimerRef.current = window.setTimeout(() => {
+        if (!highlightHoveredRef.current) {
+          onClearHighlight?.();
+        }
+      }, ms);
+    };
+    startTimer(5000);
+
+    return () => {
+      cancelAnimationFrame(raf);
+      if (highlightTimerRef.current) {
+        window.clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    };
+  }, [highlightedToolId, onClearHighlight]);
 
   const toggleToolOpen = useCallback((id: string, showAllOnOpen = false) => {
     setOpenToolIds((prev) => {
@@ -495,7 +543,7 @@ export function ToolsPanel({
           </button>
         </div>
       ) : (
-        <div className="vc-list">
+        <div className="vc-list" ref={listRef}>
           {filteredItems.map((item) => {
             const { meta, definition } = item;
             if (!definition) {
@@ -551,17 +599,39 @@ export function ToolsPanel({
               },
             };
 
+            const isJustCreated = highlightedToolId === meta.id;
+            const highlightProps = isJustCreated
+              ? {
+                  'data-just-created': 'true',
+                  onMouseEnter: () => {
+                    highlightHoveredRef.current = true;
+                    if (highlightTimerRef.current) {
+                      window.clearTimeout(highlightTimerRef.current);
+                      highlightTimerRef.current = null;
+                    }
+                  },
+                  onMouseLeave: () => {
+                    highlightHoveredRef.current = false;
+                    highlightTimerRef.current = window.setTimeout(() => {
+                      onClearHighlight?.();
+                    }, 1800);
+                  },
+                }
+              : {};
+
             if (!isOpen) {
               return (
                 <div
                   key={meta.id}
                   className="vc-compact-tile"
+                  data-tool-id={meta.id}
                   title={
                     definition.description
                       ? `${definition.title} — ${definition.description}`
                       : definition.title
                   }
                   {...dragProps}
+                  {...highlightProps}
                 >
                   <div className="vc-compact-head">
                     <span className="vc-compact-head-left">
@@ -594,7 +664,13 @@ export function ToolsPanel({
             }
 
             return (
-              <div key={meta.id} className="vc-card" {...dragProps}>
+              <div
+                key={meta.id}
+                className="vc-card"
+                data-tool-id={meta.id}
+                {...dragProps}
+                {...highlightProps}
+              >
                 <div className="vc-card-head">
                   <div className="vc-card-title-wrap">
                     <span className="vc-drag-handle" aria-hidden="true" title="Drag to reorder">
