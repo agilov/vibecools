@@ -26,6 +26,14 @@ const PROVIDERS: Record<string, AcpProviderSpec> = {
 };
 
 export function getAcpProvider(id = process.env.AGENT_PROVIDER || 'agy'): AcpProviderSpec {
+  if (process.env.VIBECOOLS_TEST_AGENT) {
+    return {
+      id: 'mock',
+      label: 'Mock ACP Agent (Test)',
+      command: process.execPath,
+      args: [process.env.VIBECOOLS_TEST_AGENT],
+    };
+  }
   return PROVIDERS[id] ?? PROVIDERS.agy;
 }
 

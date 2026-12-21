@@ -23,6 +23,30 @@ import {
   Wrench,
 } from 'lucide-react';
 import { vibecools as initialVibecools, type LoadedVibecool } from 'virtual:vibecools-registry';
+
+const registryListeners = new Set<(tools: LoadedVibecool[]) => void>();
+let latestRegistry: LoadedVibecool[] = initialVibecools;
+
+if (import.meta.hot) {
+  import.meta.hot.accept('virtual:vibecools-registry', (newMod) => {
+    const next = (newMod?.vibecools ?? newMod?.default) as LoadedVibecool[] | undefined;
+    if (Array.isArray(next)) {
+      latestRegistry = next;
+      for (const fn of registryListeners) fn(latestRegistry);
+    }
+  });
+  import.meta.hot.on('vibecools:updated', () => {
+    void import(/* @vite-ignore */ `/@id/__x00__virtual:vibecools-registry?t=${Date.now()}`)
+      .then((newMod: { vibecools?: LoadedVibecool[]; default?: LoadedVibecool[] }) => {
+        const next = newMod?.vibecools ?? newMod?.default;
+        if (Array.isArray(next)) {
+          latestRegistry = next;
+          for (const fn of registryListeners) fn(latestRegistry);
+        }
+      })
+      .catch(() => {});
+  });
+}
 import type { VibecoolMeta } from '../../core/types';
 import { apiFetch } from '../api';
 import {
@@ -292,7 +316,7 @@ export function ToolsPanel({
   onFixToolError,
   onToolsCountChange,
 }: ToolsPanelProps) {
-  const [items, setItems] = useState<LoadedVibecool[]>(() => initialVibecools);
+  const [items, setItems] = useState<LoadedVibecool[]>(() => latestRegistry);
   const [order, setOrder] = useState<string[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [openToolIds, setOpenToolIds] = useState<Map<string, boolean>>(() => new Map());
@@ -310,7 +334,9 @@ export function ToolsPanel({
   }, []);
 
   useEffect(() => {
-    setItems(initialVibecools);
+    setItems(latestRegistry);
+    const onRegistryUpdate = (next: LoadedVibecool[]) => setItems(next);
+    registryListeners.add(onRegistryUpdate);
     apiFetch('/tools')
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { order?: string[] } | null) => {
@@ -319,6 +345,9 @@ export function ToolsPanel({
         }
       })
       .catch(() => {});
+    return () => {
+      registryListeners.delete(onRegistryUpdate);
+    };
   }, []);
 
   const orderedItems = useMemo(() => {

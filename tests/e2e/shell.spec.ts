@@ -1,0 +1,79 @@
+import { expect, test } from '@playwright/test';
+import { clearAllThreads, getToggleShortcut, openVibecoolsPanel } from './helpers/vibecools';
+
+test.describe('Floating Shell, Folding & Shortcuts', () => {
+  test.beforeEach(async ({ page }) => {
+    const { token } = await openVibecoolsPanel(page);
+    await clearAllThreads(page, token);
+  });
+
+  test('folds to 32x32 crystal tile and expands back via button, double-click, and shortcut', async ({
+    page,
+  }) => {
+    const { shell, dragBar, frame } = await openVibecoolsPanel(page);
+
+    const initialBox = await shell.boundingBox();
+    expect(initialBox).not.toBeNull();
+    expect(initialBox!.width).toBeGreaterThanOrEqual(340);
+    expect(initialBox!.height).toBeGreaterThanOrEqual(360);
+
+    // 1. Fold via Minimize button
+    await page.locator('[data-vite-claude-picker="min-btn"]').click();
+    await expect.poll(async () => Math.round((await shell.boundingBox())?.width ?? 0)).toBe(32);
+    await expect.poll(async () => Math.round((await shell.boundingBox())?.height ?? 0)).toBe(32);
+
+    // 2. Click folded 32x32 crystal tile to expand back
+    await dragBar.click();
+    await expect.poll(async () => (await shell.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(340);
+
+    // 3. Double-click empty area of header to fold
+    await dragBar.dblclick({ position: { x: 240, y: 18 } });
+    await expect.poll(async () => Math.round((await shell.boundingBox())?.width ?? 0)).toBe(32);
+
+    // 4. Global shortcut Cmd+. (macOS) / Ctrl+. (Win/Linux) toggles expand/fold
+    const shortcut = await getToggleShortcut(page);
+    await page.keyboard.press(shortcut);
+    await expect.poll(async () => (await shell.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(340);
+
+    // 5. Esc when focused inside the panel folds it
+    const editor = frame.locator('.dt-composer-editor');
+    await editor.click();
+    await page.keyboard.press('Escape');
+    await expect.poll(async () => Math.round((await shell.boundingBox())?.width ?? 0)).toBe(32);
+
+    // 6. Reload preserves folded state in sessionStorage
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(shell).toBeVisible();
+    await expect.poll(async () => Math.round((await shell.boundingBox())?.width ?? 0)).toBe(32);
+
+    // Expand back for clean end state
+    await dragBar.click();
+    await expect.poll(async () => (await shell.boundingBox())?.width ?? 0).toBeGreaterThanOrEqual(340);
+  });
+
+  test('drags window and clamps inside viewport bounds', async ({ page }) => {
+    const { shell, dragBar } = await openVibecoolsPanel(page);
+    const before = (await shell.boundingBox())!;
+    const barBox = (await dragBar.boundingBox())!;
+
+    const startX = barBox.x + barBox.width / 2;
+    const startY = barBox.y + barBox.height / 2;
+
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.mouse.move(startX - 120, startY + 60, { steps: 6 });
+    await page.mouse.up();
+
+    const after = (await shell.boundingBox())!;
+    expect(Math.round(after.x)).toBeLessThan(Math.round(before.x));
+    expect(Math.round(after.y)).toBeGreaterThan(Math.round(before.y));
+    expect(after.x).toBeGreaterThanOrEqual(8);
+    expect(after.y).toBeGreaterThanOrEqual(8);
+  });
+
+  test('hide (×) minimizes shell into Vite DevTools dock', async ({ page }) => {
+    const { shell } = await openVibecoolsPanel(page);
+    await page.locator('[data-vite-claude-picker="close-btn"]').click();
+    await expect(shell).toBeHidden();
+  });
+});

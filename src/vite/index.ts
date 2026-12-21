@@ -150,7 +150,9 @@ export function vibecools(_options: VibecoolsPluginOptions = {}): Plugin {
 
     resolveId(id) {
       if (id === VIRTUAL_SDK_ID) return RESOLVED_SDK_ID;
-      if (id === VIRTUAL_REGISTRY_ID) return RESOLVED_REGISTRY_ID;
+      if (id === VIRTUAL_REGISTRY_ID || id.startsWith(VIRTUAL_REGISTRY_ID + '?')) {
+        return `\0${id}`;
+      }
       return null;
     },
 
@@ -159,11 +161,29 @@ export function vibecools(_options: VibecoolsPluginOptions = {}): Plugin {
         const sdkAbs = path.join(pluginRootDir, 'src', 'panel', 'vibecools-sdk.tsx');
         return `export * from ${JSON.stringify(sdkAbs)};\n`;
       }
-      if (id === RESOLVED_REGISTRY_ID) {
+      if (id === RESOLVED_REGISTRY_ID || id.startsWith(RESOLVED_REGISTRY_ID + '?')) {
         const mgr = vibecoolsMgr ?? new VibecoolsManager(pluginRootDir);
         return mgr.generateRegistryModuleCode();
       }
       return null;
+    },
+
+    handleHotUpdate({ file, server }) {
+      const mgr = vibecoolsMgr ?? new VibecoolsManager(pluginRootDir);
+      if (file.startsWith(mgr.getBaseDir())) {
+        const regMod = server.moduleGraph.getModuleById(RESOLVED_REGISTRY_ID);
+        if (regMod) server.moduleGraph.invalidateModule(regMod);
+        const fileMod = server.moduleGraph.getModuleById(file);
+        if (fileMod) server.moduleGraph.invalidateModule(fileMod);
+        server.ws.send({
+          type: 'custom',
+          event: 'vibecools:updated',
+          data: { tools: mgr.listTools() },
+        });
+        // Prevent Vite from triggering a full-page reload; ToolsPanel hot-reloads the registry in place
+        return [];
+      }
+      return undefined;
     },
 
     devtools: {
@@ -212,21 +232,30 @@ export function vibecools(_options: VibecoolsPluginOptions = {}): Plugin {
       vibecoolsMgr = vibecools;
       mcpServer.setVibecoolsManager(vibecools);
 
-      // Watch .vibecools/ for newly added/removed/edited tools and push targeted HMR
+      // Watch .vibecools/ for newly added/removed/edited tools and push targeted HMR (debounced)
+      vibecools.ensureDirs();
       const vibecoolsDir = vibecools.getBaseDir();
       server.watcher.add(vibecoolsDir);
+      let toolsNotifyTimer: ReturnType<typeof setTimeout> | null = null;
       const notifyToolsChanged = (filePath: string) => {
         if (!filePath.startsWith(vibecoolsDir)) return;
-        const regMod = server.moduleGraph.getModuleById(RESOLVED_REGISTRY_ID);
-        if (regMod) {
-          server.moduleGraph.invalidateModule(regMod);
-          void server.reloadModule(regMod).catch(() => {});
-        }
-        server.ws.send({
-          type: 'custom',
-          event: 'vibecools:updated',
-          data: { tools: vibecools.listTools() },
-        });
+        if (toolsNotifyTimer) clearTimeout(toolsNotifyTimer);
+        toolsNotifyTimer = setTimeout(() => {
+          toolsNotifyTimer = null;
+          const regMod = server.moduleGraph.getModuleById(RESOLVED_REGISTRY_ID);
+          if (regMod) {
+            server.moduleGraph.invalidateModule(regMod);
+          }
+          const fileMod = server.moduleGraph.getModuleById(filePath);
+          if (fileMod) {
+            server.moduleGraph.invalidateModule(fileMod);
+          }
+          server.ws.send({
+            type: 'custom',
+            event: 'vibecools:updated',
+            data: { tools: vibecools.listTools() },
+          });
+        }, 60);
       };
       server.watcher.on('add', notifyToolsChanged);
       server.watcher.on('unlink', notifyToolsChanged);
@@ -465,8 +494,12 @@ export default function toggleVibecools(ctx) {
             const regMod = server.moduleGraph.getModuleById(RESOLVED_REGISTRY_ID);
             if (regMod) {
               server.moduleGraph.invalidateModule(regMod);
-              void server.reloadModule(regMod).catch(() => {});
             }
+            server.ws.send({
+              type: 'custom',
+              event: 'vibecools:updated',
+              data: { tools: vibecools.listTools() },
+            });
             sendJson(res, 200, { ok: true, tool: moved, tools: vibecools.listTools() });
           } catch (err) {
             sendJson(res, 400, {
@@ -488,8 +521,12 @@ export default function toggleVibecools(ctx) {
             const regMod = server.moduleGraph.getModuleById(RESOLVED_REGISTRY_ID);
             if (regMod) {
               server.moduleGraph.invalidateModule(regMod);
-              void server.reloadModule(regMod).catch(() => {});
             }
+            server.ws.send({
+              type: 'custom',
+              event: 'vibecools:updated',
+              data: { tools: vibecools.listTools() },
+            });
             sendJson(res, 200, { ok: deleted, tools: vibecools.listTools() });
           } catch (err) {
             sendJson(res, 400, {

@@ -1,0 +1,184 @@
+import { expect, test } from '@playwright/test';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import {
+  clearAllThreads,
+  openVibecoolsPanel,
+  sendChatMessage,
+  toggleToolsView,
+} from './helpers/vibecools';
+
+const LOCAL_TOOLS_DIR = path.resolve(process.cwd(), '.vibecools/local');
+const DEMO_TOOL_FILE = path.join(LOCAL_TOOLS_DIR, 'e2e-demo.tool.tsx');
+const DEMO_SERVER_FILE = path.join(LOCAL_TOOLS_DIR, 'e2e-demo.server.ts');
+const BROKEN_TOOL_FILE = path.join(LOCAL_TOOLS_DIR, 'e2e-broken.tool.tsx');
+
+function cleanupTempTools() {
+  for (const f of [DEMO_TOOL_FILE, DEMO_SERVER_FILE, BROKEN_TOOL_FILE]) {
+    try {
+      if (existsSync(f)) rmSync(f, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+test.describe('Vibecools Tools Deck, Live HMR, Server Actions & Error Boundary', () => {
+  test.afterEach(() => {
+    cleanupTempTools();
+  });
+
+  test('built-in Page Theme & Viewport Mode tools mutate host page live without losing React state', async ({
+    page,
+  }) => {
+    const { frame } = await openVibecoolsPanel(page);
+
+    // Increment counter on host page first to prove no reload occurs
+    await page.locator('#counter-widget .demo-btn-primary').first().click();
+    await expect(page.locator('#counter-widget .demo-counter-value')).toHaveText('10');
+
+    // Open Tools view
+    await toggleToolsView(page, 'tools');
+
+    // 1. Page Theme tool switches host page to light and back to dark
+    const themeTile = frame.locator('.vc-compact-tile', { hasText: 'Page Theme' });
+    await expect(themeTile).toBeVisible();
+    await themeTile.getByRole('button', { name: 'Light' }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
+
+    await themeTile.getByRole('button', { name: 'Dark' }).click();
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('dark');
+
+    // 2. Responsive Viewport tool resizes host #root to 390px Mobile and back to Desktop without reload
+    const viewportTile = frame.locator('.vc-compact-tile', { hasText: 'Responsive Viewport' });
+    await expect(viewportTile).toBeVisible();
+    await viewportTile.getByRole('button', { name: /Mobile/ }).click();
+    await expect
+      .poll(() => page.evaluate(() => document.getElementById('root')?.getBoundingClientRect().width ?? 0))
+      .toBeLessThanOrEqual(410);
+
+    await viewportTile.getByRole('button', { name: 'Desktop' }).click();
+
+    // Host React counter state must still be 10!
+    await expect(page.locator('#counter-widget .demo-counter-value')).toHaveText('10');
+  });
+
+  test('hot-reloads new local tool + .server.ts action, logs history for MCP, and deletes cleanly via UI', async ({
+    page,
+  }) => {
+    mkdirSync(LOCAL_TOOLS_DIR, { recursive: true });
+    const initial = await openVibecoolsPanel(page);
+    await clearAllThreads(page, initial.token);
+    const { frame } = await openVibecoolsPanel(page);
+    await toggleToolsView(page, 'tools');
+
+    // Write a brand-new tool + server handler on disk while Vite is running
+    writeFileSync(
+      DEMO_SERVER_FILE,
+      `export default {
+  async ping(payload: { msg?: string }) {
+    return { pong: 'server:' + (payload?.msg || 'ok') };
+  },
+};\n`,
+      'utf8',
+    );
+    writeFileSync(
+      DEMO_TOOL_FILE,
+      `import { defineTool, useState } from 'virtual:vibecools-sdk';
+
+export default defineTool({
+  id: 'e2e-demo',
+  title: 'E2E Server Ping',
+  description: 'Temporary E2E test tool with server action.',
+  category: 'Debug',
+  render(ctx) {
+    const [res, setRes] = useState('idle');
+    const { Button, Badge, Row } = ctx.ui;
+    return (
+      <Row gap={8}>
+        <Button
+          variant="primary"
+          onClick={async () => {
+            const out = await ctx.server.call<{ pong: string }>('ping', { msg: 'hello' });
+            setRes(out.pong);
+            ctx.log('pinged', out);
+          }}
+        >
+          Run Ping
+        </Button>
+        <Badge tone="accent">{res}</Badge>
+      </Row>
+    );
+  },
+});\n`,
+      'utf8',
+    );
+
+    // Tool should appear automatically via HMR without manual page refresh
+    const demoTile = frame.locator('.vc-compact-tile', { hasText: 'E2E Server Ping' });
+    await expect(demoTile).toBeVisible({ timeout: 12_000 });
+
+    // Invoke server action and verify response
+    await demoTile.getByRole('button', { name: 'Run Ping' }).click();
+    await expect(demoTile).toContainText('server:hello');
+
+    // Switch back to Chat and verify vibecools_get_history MCP tool sees the logged run
+    await toggleToolsView(page, 'chat');
+    await sendChatMessage(frame, '[mcp:history]');
+    await expect(frame.locator('.dt-msg-assistant').last()).toContainText('e2e-demo');
+
+    // Switch back to Tools, expand card, and delete it via UI confirmation modal
+    await toggleToolsView(page, 'tools');
+    await expect(demoTile).toBeVisible();
+    await demoTile.locator('.vc-compact-more').click();
+    const demoCard = frame.locator('.vc-card', { hasText: 'E2E Server Ping' });
+    await expect(demoCard).toBeVisible();
+    await demoCard.locator('button[title="Delete tool"]').click();
+
+    const confirmDelete = frame.locator('.dt-modal-btn-delete');
+    await expect(confirmDelete).toBeVisible();
+    await confirmDelete.click();
+
+    await expect(demoCard).toBeHidden({ timeout: 8_000 });
+    await expect(demoTile).toBeHidden({ timeout: 8_000 });
+    await expect.poll(() => existsSync(DEMO_TOOL_FILE)).toBe(false);
+  });
+
+  test('isolates broken tool in ToolErrorBoundary and offers Fix with Agent shortcut', async ({
+    page,
+  }) => {
+    mkdirSync(LOCAL_TOOLS_DIR, { recursive: true });
+    writeFileSync(
+      BROKEN_TOOL_FILE,
+      `import { defineTool } from 'virtual:vibecools-sdk';
+
+export default defineTool({
+  id: 'e2e-broken',
+  title: 'E2E Broken Tool',
+  description: 'Intentionally throws to test error boundary.',
+  category: 'Debug',
+  render() {
+    throw new Error('Intentional E2E render explosion');
+  },
+});\n`,
+      'utf8',
+    );
+
+    const { frame } = await openVibecoolsPanel(page);
+    await toggleToolsView(page, 'tools');
+
+    // Other healthy tools must still render
+    await expect(frame.locator('.vc-compact-tile', { hasText: 'Page Theme' })).toBeVisible();
+
+    // Broken tool displays error boundary with Fix with Agent button
+    const brokenCard = frame.locator('.vc-compact-tile, .vc-card', { hasText: 'E2E Broken Tool' });
+    await expect(brokenCard).toBeVisible({ timeout: 10_000 });
+    await expect(brokenCard).toContainText('Intentional E2E render explosion');
+
+    await brokenCard.getByRole('button', { name: /Fix with Agent/i }).click();
+
+    // Should switch to Chat view and send the crash-fix prompt with file mention to the agent
+    await expect(frame.locator('.dt-msg-user').last()).toContainText('Fix this Vibecool tool crash');
+    await expect(frame.locator('.dt-msg-assistant').last()).toContainText('e2e-broken.tool.tsx');
+  });
+});

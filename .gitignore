@@ -3,4 +3,7 @@ dist/
 .DS_Store
 *.log
 .vibecools/local/
+test-results/
+playwright-report/
+blob-report/
 

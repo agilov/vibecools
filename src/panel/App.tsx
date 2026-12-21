@@ -415,8 +415,23 @@ function formatRelativeTime(ts: number): string {
   return `${Math.floor(hrs / 24)}d`;
 }
 
+const VIEW_STORAGE_KEY = '__vibecools_active_view__';
+
 export function DevToolsChatApp() {
-  const [activeView, setActiveView] = useState<'chat' | 'tools'>('chat');
+  const [activeView, setActiveView] = useState<'chat' | 'tools'>(() => {
+    try {
+      return sessionStorage.getItem(VIEW_STORAGE_KEY) === 'tools' ? 'tools' : 'chat';
+    } catch {
+      return 'chat';
+    }
+  });
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(VIEW_STORAGE_KEY, activeView);
+    } catch {
+      // ignore storage errors
+    }
+  }, [activeView]);
   const [hasNewTool, setHasNewTool] = useState(false);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readStoredThreadId());
   const [threads, setThreads] = useState<ThreadSummary[]>([]);

@@ -66,6 +66,15 @@ export class VibecoolsManager {
     return this.baseDir;
   }
 
+  ensureDirs(): void {
+    try {
+      mkdirSync(path.join(this.baseDir, 'local'), { recursive: true });
+      mkdirSync(path.join(this.baseDir, 'shared'), { recursive: true });
+    } catch {
+      // ignore if read-only fs
+    }
+  }
+
   private assertInsideBase(targetPath: string): string {
     const resolvedBase = path.resolve(this.baseDir);
     const resolvedTarget = path.resolve(targetPath);
