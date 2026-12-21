@@ -8,10 +8,12 @@ import {
 } from 'react';
 import {
   ArrowUp,
+  Camera,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Crop,
   Crosshair,
   FileCode,
   Folder,
@@ -41,6 +43,7 @@ import { apiFetch } from '../api';
 
 export interface RichChipComposerHandle {
   insertElementsAtCursor: (contexts: ElementContext[]) => void;
+  insertAttachmentAtCursor: (attachment: FileAttachment) => void;
   loadSegments: (segments: UserMessageSegment[]) => void;
   focus: () => void;
   clear: () => void;
@@ -73,6 +76,8 @@ interface RichChipComposerProps {
   onSendNow?: (segments: UserMessageSegment[]) => Promise<void> | void;
   onCancel: () => Promise<void> | void;
   onTogglePick: () => void;
+  onCapturePageScreenshot?: () => void;
+  onCaptureAreaScreenshot?: () => void;
   onModeChange: (modeId: string) => void;
   onModelChange: (modelId: string) => void;
   onEffortChange?: (effortId: string) => void;
@@ -392,6 +397,8 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       onSendNow,
       onCancel,
       onTogglePick,
+      onCapturePageScreenshot,
+      onCaptureAreaScreenshot,
       onModeChange,
       onModelChange,
       onEffortChange,
@@ -826,6 +833,14 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       [createElementChip, insertNodesAtRange],
     );
 
+    const insertAttachmentAtCursor = useCallback(
+      (attachment: FileAttachment) => {
+        const chip = createFileChip(attachment);
+        insertNodesAtRange([chip]);
+      },
+      [createFileChip, insertNodesAtRange],
+    );
+
     const addFilesAtCursor = useCallback(
       async (fileList: FileList | File[], explicitRange?: Range | null) => {
         const files = Array.from(fileList);
@@ -963,11 +978,12 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       ref,
       () => ({
         insertElementsAtCursor,
+        insertAttachmentAtCursor,
         loadSegments,
         focus: () => editorRef.current?.focus(),
         clear,
       }),
-      [insertElementsAtCursor, loadSegments, clear],
+      [insertElementsAtCursor, insertAttachmentAtCursor, loadSegments, clear],
     );
 
     const serializeSegments = useCallback((): UserMessageSegment[] => {
@@ -1532,6 +1548,38 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
                   <span className="dt-menu-label">Pick element</span>
                   <span className="dt-menu-hint">{isMac ? '⌘ E' : 'Ctrl E'}</span>
                 </button>
+
+                {onCapturePageScreenshot && (
+                  <button
+                    type="button"
+                    className="dt-menu-item"
+                    role="menuitem"
+                    title="Capture current visible page and attach to prompt"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onCapturePageScreenshot();
+                    }}
+                  >
+                    <Camera size={14} className="dt-menu-icon" />
+                    <span className="dt-menu-label">Attach page screenshot</span>
+                  </button>
+                )}
+
+                {onCaptureAreaScreenshot && (
+                  <button
+                    type="button"
+                    className="dt-menu-item"
+                    role="menuitem"
+                    title="Fold panel and drag to capture a region of the page"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onCaptureAreaScreenshot();
+                    }}
+                  >
+                    <Crop size={14} className="dt-menu-icon" />
+                    <span className="dt-menu-label">Screenshot area</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

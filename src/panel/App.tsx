@@ -909,6 +909,46 @@ export function DevToolsChatApp() {
     });
   }, []);
 
+  const handleCapturePageScreenshot = useCallback(() => {
+    try {
+      window.parent?.postMessage(
+        { type: 'vibetools:capture-page-screenshot' },
+        window.location.origin,
+      );
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const handleCaptureAreaScreenshot = useCallback(() => {
+    try {
+      window.parent?.postMessage(
+        { type: 'vibetools:capture-area-screenshot' },
+        window.location.origin,
+      );
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    const onMessage = (e: MessageEvent) => {
+      if (e.origin !== window.location.origin) return;
+      const data = e.data;
+      if (!data || typeof data !== 'object') return;
+      if (data.type === 'vibetools:screenshot-captured' && data.attachment) {
+        setActiveView('chat');
+        requestAnimationFrame(() => {
+          composerRef.current?.insertAttachmentAtCursor(data.attachment as FileAttachment);
+        });
+      } else if (data.type === 'vibetools:screenshot-error' && typeof data.error === 'string') {
+        setError(`Screenshot failed: ${data.error}`);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
   const sendSegments = useCallback(
     async (segments: UserMessageSegment[], attachments: FileAttachment[] = []) => {
       setError(null);
@@ -1566,6 +1606,8 @@ export function DevToolsChatApp() {
                 onSend={sendSegments}
                 onCancel={handleCancel}
                 onTogglePick={togglePicker}
+                onCapturePageScreenshot={handleCapturePageScreenshot}
+                onCaptureAreaScreenshot={handleCaptureAreaScreenshot}
                 onModeChange={handleModeChange}
                 onModelChange={handleModelChange}
                 onEffortChange={(id) => void handleEffortChange(id)}
@@ -1679,6 +1721,8 @@ export function DevToolsChatApp() {
                 onSendNow={handleSendNow}
                 onCancel={handleCancel}
                 onTogglePick={togglePicker}
+                onCapturePageScreenshot={handleCapturePageScreenshot}
+                onCaptureAreaScreenshot={handleCaptureAreaScreenshot}
                 onModeChange={handleModeChange}
                 onModelChange={handleModelChange}
                 onEffortChange={(id) => void handleEffortChange(id)}

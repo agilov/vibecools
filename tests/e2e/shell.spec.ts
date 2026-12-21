@@ -83,6 +83,8 @@ test.describe('Floating Shell, Folding & Shortcuts', () => {
     const { shell, dragBar } = await openVibecoolsPanel(page);
     const dockBtn = page.locator('[data-vite-claude-picker="dock-btn"]');
     const dockMenu = page.locator('[data-vite-claude-picker="dock-menu"]');
+    const closeBtn = page.locator('[data-vite-claude-picker="close-btn"]');
+    await expect(closeBtn).toBeVisible();
 
     // 1. Dock right -> full-height right sidebar + squeezes documentElement via paddingRight
     await dockBtn.click();
@@ -90,6 +92,7 @@ test.describe('Floating Shell, Folding & Shortcuts', () => {
     await dockMenu.locator('[data-dock-option="right"]').click();
 
     await expect(shell).toHaveAttribute('data-dock', 'right');
+    await expect(closeBtn).toBeHidden();
     await expect.poll(async () => Math.round((await shell.boundingBox())?.y ?? -1)).toBe(0);
     await expect
       .poll(() => page.evaluate(() => parseInt(getComputedStyle(document.documentElement).paddingRight, 10)))
@@ -99,6 +102,7 @@ test.describe('Floating Shell, Folding & Shortcuts', () => {
     await page.locator('[data-vite-claude-picker="min-btn"]').click();
     await expect(shell).toHaveAttribute('data-folded', 'true');
     await expect.poll(async () => Math.round((await shell.boundingBox())?.width ?? 0)).toBe(34);
+    await expect.poll(async () => Math.round((await shell.boundingBox())?.y ?? 99)).toBe(6);
     await expect
       .poll(() => page.evaluate(() => parseInt(getComputedStyle(document.documentElement).paddingRight, 10)))
       .toBe(0);
@@ -119,12 +123,61 @@ test.describe('Floating Shell, Folding & Shortcuts', () => {
       .poll(() => page.evaluate(() => parseInt(getComputedStyle(document.documentElement).paddingLeft, 10)))
       .toBeGreaterThanOrEqual(320);
 
-    // 5. Switch back to Floating window -> clears page padding
+    // 5. Switch back to Floating window -> clears page padding & restores Hide button
     await dockBtn.click();
     await dockMenu.locator('[data-dock-option="float"]').click();
     await expect(shell).toHaveAttribute('data-dock', 'float');
+    await expect(closeBtn).toBeVisible();
     await expect
       .poll(() => page.evaluate(() => parseInt(getComputedStyle(document.documentElement).paddingLeft, 10)))
       .toBe(0);
+  });
+
+  test('tools header toggle swaps wrench and chat icons', async ({ page }) => {
+    await openVibecoolsPanel(page);
+    const toolsBtn = page.locator('[data-vite-claude-picker="tools-btn"]');
+
+    await expect(toolsBtn).toHaveAttribute('data-active', 'false');
+    const wrenchHtml = await toolsBtn.locator('.vv-tools-svg').innerHTML();
+
+    await toolsBtn.click();
+    await expect(toolsBtn).toHaveAttribute('data-active', 'true');
+    await expect(toolsBtn).toHaveAttribute('data-view', 'tools');
+    await expect(toolsBtn).toHaveAttribute('aria-label', 'Chat');
+    const chatHtml = await toolsBtn.locator('.vv-tools-svg').innerHTML();
+    expect(chatHtml).not.toBe(wrenchHtml);
+
+    await toolsBtn.click();
+    await expect(toolsBtn).toHaveAttribute('data-active', 'false');
+    await expect(toolsBtn).toHaveAttribute('data-view', 'chat');
+    await expect(toolsBtn).toHaveAttribute('aria-label', 'Tools');
+  });
+
+  test('+ menu attaches page screenshot and area screenshot with auto-fold', async ({ page }) => {
+    const { shell, frame } = await openVibecoolsPanel(page);
+    const plusBtn = frame.locator('.dt-plus-btn');
+
+    // 1. Attach page screenshot
+    await plusBtn.click();
+    await frame.getByRole('menuitem', { name: 'Attach page screenshot' }).click();
+    const pageChip = frame.locator('[data-chip-kind="file"]', { hasText: 'page-screenshot.jpg' });
+    await expect(pageChip).toBeVisible({ timeout: 15_000 });
+
+    // 2. Screenshot area: folds shell, drag selection on page, unfolds shell, inserts chip
+    await plusBtn.click();
+    await frame.getByRole('menuitem', { name: 'Screenshot area' }).click();
+    await expect(shell).toHaveAttribute('data-folded', 'true');
+    const backdrop = page.locator('[data-vite-claude-picker="area-backdrop"]');
+    await expect(backdrop).toBeVisible();
+
+    await page.mouse.move(120, 120);
+    await page.mouse.down();
+    await page.mouse.move(320, 260, { steps: 5 });
+    await page.mouse.up();
+
+    await expect(backdrop).toHaveCount(0);
+    await expect(shell).toHaveAttribute('data-folded', 'false');
+    const areaChip = frame.locator('[data-chip-kind="file"]', { hasText: 'area-screenshot.jpg' });
+    await expect(areaChip).toBeVisible({ timeout: 15_000 });
   });
 });

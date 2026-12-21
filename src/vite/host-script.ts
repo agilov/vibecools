@@ -93,12 +93,17 @@ export function getHostPickerScript(sessionToken: string): string {
     let dockBtnIconEl = null;
     let minBtnIconEl = null;
     let minBtnLabelEl = null;
+    let closeBtnEl = null;
     let dockMenuEl = null;
     let foldGlowTimer = null;
+    let autoCollapsedForArea = false;
     const origHtmlBoxSizing = document.documentElement.style.boxSizing;
     const origHtmlPaddingLeft = document.documentElement.style.paddingLeft;
     const origHtmlPaddingRight = document.documentElement.style.paddingRight;
     const origHtmlTransition = document.documentElement.style.transition;
+
+    const TOOLS_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>';
+    const CHAT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
 
     const DOCK_ICONS = {
       float: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>',
@@ -163,7 +168,7 @@ export function getHostPickerScript(sessionToken: string): string {
 
       if (isSideDock) {
         if (isFolded) {
-          shellEl.style.top = '16px';
+          shellEl.style.top = '6px';
           shellEl.style.bottom = 'auto';
           shellEl.style.left = dock === 'left' ? '0px' : 'auto';
           shellEl.style.right = dock === 'right' ? '0px' : 'auto';
@@ -242,6 +247,9 @@ export function getHostPickerScript(sessionToken: string): string {
       }
       if (minBtnLabelEl) {
         minBtnLabelEl.textContent = isSideDock ? 'Collapse' : 'Minimize';
+      }
+      if (closeBtnEl) {
+        closeBtnEl.style.display = isSideDock ? 'none' : 'inline-flex';
       }
       if (dockMenuEl) {
         dockMenuEl.querySelectorAll('[data-dock-option]').forEach((item) => {
@@ -1062,8 +1070,9 @@ export function getHostPickerScript(sessionToken: string): string {
       const { btn: toolsBtn, iconWrap: toolsIconWrap } = makeHeaderBtn(
         'tools-btn',
         'Tools',
-        '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>',
+        '<span class="vv-tools-svg" style="display:inline-flex;align-items:center;justify-content:center;">' + TOOLS_ICON + '</span>',
       );
+      const toolsSvgEl = toolsIconWrap.querySelector('.vv-tools-svg');
       const toolsDot = document.createElement('span');
       toolsDot.className = 'vv-hdr-dot';
       toolsDot.setAttribute('data-vite-claude-picker', 'tools-dot');
@@ -1230,6 +1239,7 @@ export function getHostPickerScript(sessionToken: string): string {
         'Hide',
         '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>',
       );
+      closeBtnEl = closeBtn;
       closeBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         autoCollapsedForPicker = false;
@@ -1263,6 +1273,9 @@ export function getHostPickerScript(sessionToken: string): string {
           singleActionsWrap.style.display = !inTools && mode === 'single' ? 'grid' : 'none';
           newThreadBtn.style.display = !inTools && e.data.showNewBtn ? 'inline-flex' : 'none';
           toolsBtn.setAttribute('data-active', inTools ? 'true' : 'false');
+          toolsBtn.setAttribute('data-view', inTools ? 'tools' : 'chat');
+          toolsBtn.setAttribute('aria-label', inTools ? 'Chat' : 'Tools');
+          if (toolsSvgEl) toolsSvgEl.innerHTML = inTools ? CHAT_ICON : TOOLS_ICON;
           const toolsLabel = toolsBtn.querySelector('.vv-hdr-btn-label');
           if (toolsLabel) toolsLabel.textContent = inTools ? 'Chat' : 'Tools';
           toolsDot.style.display = !inTools && e.data.hasNewTool ? 'block' : 'none';
@@ -1330,6 +1343,10 @@ export function getHostPickerScript(sessionToken: string): string {
             } else {
               setFolded(!shellState.folded);
             }
+          } else if (e.data.type === 'vibetools:capture-page-screenshot') {
+            void handlePageScreenshotRequest();
+          } else if (e.data.type === 'vibetools:capture-area-screenshot') {
+            startAreaScreenshotCapture();
           }
         } catch {}
       });
@@ -2387,6 +2404,323 @@ export function getHostPickerScript(sessionToken: string): string {
       }
 
       throw new Error('Unknown page tool: ' + tool);
+    }
+
+    // ─── User-Initiated Page & Area Screenshot Capture (Retina-safe, context-budgeted) ───
+    const MAX_SCREENSHOT_DIM = 1280;
+    let activeAreaCleanup = null;
+
+    function resolvePageBackground() {
+      const bodyBg = getComputedStyle(document.body).backgroundColor;
+      if (bodyBg && bodyBg !== 'rgba(0, 0, 0, 0)' && bodyBg !== 'transparent') return bodyBg;
+      const htmlBg = getComputedStyle(document.documentElement).backgroundColor;
+      if (htmlBg && htmlBg !== 'rgba(0, 0, 0, 0)' && htmlBg !== 'transparent') return htmlBg;
+      return '#111114';
+    }
+
+    async function capturePageScreenshot(region, filename) {
+      const { domToCanvas } = await import('modern-screenshot');
+      const bg = resolvePageBackground();
+      const srcCanvas = await domToCanvas(document.body, {
+        backgroundColor: bg,
+        scale: 1,
+        filter: (node) => !shouldExcludeFromCapture(node),
+      });
+
+      let vx = 0;
+      let vy = 0;
+      let vw = window.innerWidth;
+      let vh = window.innerHeight;
+
+      if (region) {
+        vx = region.x;
+        vy = region.y;
+        vw = Math.max(1, region.width);
+        vh = Math.max(1, region.height);
+      } else if (!shellState.minimized && !shellState.folded) {
+        if (shellState.dock === 'left') {
+          vx = shellState.dockW;
+          vw = Math.max(1, window.innerWidth - shellState.dockW);
+        } else if (shellState.dock === 'right') {
+          vx = 0;
+          vw = Math.max(1, window.innerWidth - shellState.dockW);
+        }
+      }
+
+      const bodyRect = document.body.getBoundingClientRect();
+      const sx = vx - bodyRect.left;
+      const sy = vy - bodyRect.top;
+
+      const longest = Math.max(vw, vh);
+      const scaleRatio = longest > MAX_SCREENSHOT_DIM ? MAX_SCREENSHOT_DIM / longest : 1;
+      const outW = Math.max(1, Math.round(vw * scaleRatio));
+      const outH = Math.max(1, Math.round(vh * scaleRatio));
+
+      const outCanvas = document.createElement('canvas');
+      outCanvas.width = outW;
+      outCanvas.height = outH;
+      const ctx = outCanvas.getContext('2d');
+      if (!ctx) throw new Error('Canvas 2D context unavailable');
+
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, outW, outH);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(
+        srcCanvas,
+        -sx * scaleRatio,
+        -sy * scaleRatio,
+        srcCanvas.width * scaleRatio,
+        srcCanvas.height * scaleRatio,
+      );
+
+      const quality = region ? 0.85 : 0.82;
+      const dataUrl = outCanvas.toDataURL('image/jpeg', quality);
+      const commaIdx = dataUrl.indexOf(',');
+      const base64 = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+      const byteSize = Math.round(base64.length * 0.75);
+
+      return {
+        id: 'shot_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+        name: filename || 'page-screenshot.jpg',
+        mimeType: 'image/jpeg',
+        size: byteSize,
+        kind: 'image',
+        data: base64,
+        width: outW,
+        height: outH,
+      };
+    }
+
+    async function handlePageScreenshotRequest() {
+      try {
+        const attachment = await capturePageScreenshot(null, 'page-screenshot.jpg');
+        if (iframeEl && iframeEl.contentWindow) {
+          iframeEl.contentWindow.postMessage(
+            { type: 'vibetools:screenshot-captured', attachment },
+            HOST_ORIGIN,
+          );
+        }
+      } catch (err) {
+        if (iframeEl && iframeEl.contentWindow) {
+          iframeEl.contentWindow.postMessage(
+            { type: 'vibetools:screenshot-error', error: err instanceof Error ? err.message : String(err) },
+            HOST_ORIGIN,
+          );
+        }
+      }
+    }
+
+    function restoreShellAfterAreaCapture() {
+      if (autoCollapsedForArea) {
+        autoCollapsedForArea = false;
+        setFolded(false);
+      }
+    }
+
+    function startAreaScreenshotCapture() {
+      if (activeAreaCleanup) {
+        activeAreaCleanup();
+        activeAreaCleanup = null;
+      }
+      if (active) {
+        stopPicker();
+      }
+      if (!shellState.minimized && !shellState.folded) {
+        autoCollapsedForArea = true;
+        setFolded(true);
+      } else {
+        autoCollapsedForArea = false;
+      }
+
+      const backdrop = document.createElement('div');
+      backdrop.setAttribute('data-vite-claude-picker', 'area-backdrop');
+      Object.assign(backdrop.style, {
+        position: 'fixed',
+        inset: '0',
+        zIndex: '2147483646',
+        cursor: 'crosshair',
+        background: 'rgba(9, 9, 13, 0.28)',
+        userSelect: 'none',
+        touchAction: 'none',
+      });
+
+      const hud = document.createElement('div');
+      hud.setAttribute('data-vite-claude-picker', 'area-hud');
+      Object.assign(hud.style, {
+        position: 'fixed',
+        top: '14px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        zIndex: '2147483647',
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '10px',
+        padding: '7px 12px',
+        borderRadius: '999px',
+        background: '#18181d',
+        color: '#f4f4f5',
+        border: '1px solid #8b5cf6',
+        fontSize: '12px',
+        fontFamily: '-apple-system, BlinkMacSystemFont, Inter, Segoe UI, sans-serif',
+        boxShadow: '0 10px 30px rgba(0, 0, 0, 0.45)',
+        pointerEvents: 'auto',
+      });
+
+      const hudText = document.createElement('span');
+      hudText.textContent = 'Drag to capture area · Esc to cancel';
+      hud.appendChild(hudText);
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.setAttribute('data-vite-claude-picker', 'area-cancel');
+      cancelBtn.textContent = 'Esc';
+      Object.assign(cancelBtn.style, {
+        border: '1px solid #3d3d4a',
+        borderRadius: '999px',
+        padding: '2px 8px',
+        background: 'transparent',
+        color: '#a1a1b0',
+        fontSize: '11px',
+        cursor: 'pointer',
+      });
+      hud.appendChild(cancelBtn);
+
+      const box = document.createElement('div');
+      box.setAttribute('data-vite-claude-picker', 'area-box');
+      Object.assign(box.style, {
+        position: 'fixed',
+        zIndex: '2147483646',
+        pointerEvents: 'none',
+        display: 'none',
+        border: '2px solid #8b5cf6',
+        borderRadius: '3px',
+        boxShadow: '0 0 0 9999px rgba(9, 9, 13, 0.42)',
+        boxSizing: 'border-box',
+      });
+
+      const dimBadge = document.createElement('span');
+      dimBadge.setAttribute('data-vite-claude-picker', 'area-dims');
+      Object.assign(dimBadge.style, {
+        position: 'absolute',
+        bottom: '-24px',
+        right: '0',
+        padding: '2px 6px',
+        borderRadius: '4px',
+        background: '#18181b',
+        color: '#e4e4e7',
+        border: '1px solid rgba(139, 92, 246, 0.7)',
+        fontSize: '11px',
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        whiteSpace: 'nowrap',
+      });
+      box.appendChild(dimBadge);
+
+      document.documentElement.appendChild(backdrop);
+      document.documentElement.appendChild(box);
+      document.documentElement.appendChild(hud);
+
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let curRect = null;
+
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove, true);
+        window.removeEventListener('pointerup', onUp, true);
+        window.removeEventListener('keydown', onKeyDown, true);
+        try { backdrop.remove(); } catch {}
+        try { box.remove(); } catch {}
+        try { hud.remove(); } catch {}
+        if (activeAreaCleanup === cleanup) activeAreaCleanup = null;
+      };
+      activeAreaCleanup = cleanup;
+
+      const cancel = () => {
+        cleanup();
+        restoreShellAfterAreaCapture();
+      };
+
+      const onKeyDown = (ev) => {
+        if (ev.key === 'Escape') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          cancel();
+        }
+      };
+
+      cancelBtn.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      cancelBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        cancel();
+      });
+
+      const updateBox = (x1, y1, x2, y2) => {
+        const left = Math.min(x1, x2);
+        const top = Math.min(y1, y2);
+        const width = Math.abs(x2 - x1);
+        const height = Math.abs(y2 - y1);
+        curRect = { x: left, y: top, width, height };
+        box.style.display = 'block';
+        box.style.left = left + 'px';
+        box.style.top = top + 'px';
+        box.style.width = width + 'px';
+        box.style.height = height + 'px';
+        dimBadge.textContent = Math.round(width) + ' × ' + Math.round(height);
+      };
+
+      const onMove = (ev) => {
+        if (!dragging) return;
+        ev.preventDefault();
+        updateBox(startX, startY, ev.clientX, ev.clientY);
+      };
+
+      const onUp = async (ev) => {
+        if (!dragging) return;
+        dragging = false;
+        ev.preventDefault();
+        updateBox(startX, startY, ev.clientX, ev.clientY);
+        const capturedRect = curRect;
+        cleanup();
+        if (!capturedRect || capturedRect.width < 10 || capturedRect.height < 10) {
+          restoreShellAfterAreaCapture();
+          return;
+        }
+        try {
+          const attachment = await capturePageScreenshot(capturedRect, 'area-screenshot.jpg');
+          restoreShellAfterAreaCapture();
+          if (iframeEl && iframeEl.contentWindow) {
+            iframeEl.contentWindow.postMessage(
+              { type: 'vibetools:screenshot-captured', attachment },
+              HOST_ORIGIN,
+            );
+          }
+        } catch (err) {
+          restoreShellAfterAreaCapture();
+          if (iframeEl && iframeEl.contentWindow) {
+            iframeEl.contentWindow.postMessage(
+              { type: 'vibetools:screenshot-error', error: err instanceof Error ? err.message : String(err) },
+              HOST_ORIGIN,
+            );
+          }
+        }
+      };
+
+      backdrop.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        ev.stopPropagation();
+        dragging = true;
+        startX = ev.clientX;
+        startY = ev.clientY;
+        backdrop.style.background = 'transparent';
+        updateBox(startX, startY, startX, startY);
+      });
+
+      window.addEventListener('pointermove', onMove, true);
+      window.addEventListener('pointerup', onUp, true);
+      window.addEventListener('keydown', onKeyDown, true);
     }
 
     const reportTabMeta = (focused) => {
