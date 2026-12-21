@@ -19,6 +19,7 @@ import {
   Pencil,
   Plus,
   Server,
+  Sparkles,
   Trash2,
   Wrench,
 } from 'lucide-react';
@@ -341,6 +342,8 @@ export function ToolsPanel({
   const highlightHoveredRef = useRef(false);
   const highlightTimerRef = useRef<number | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const itemsWrapRef = useRef<HTMLDivElement | null>(null);
+  const [hasFreeSpace, setHasFreeSpace] = useState(false);
 
   // Scroll newly created tool into view and auto-clear highlight after 5s (paused while hovered)
   useEffect(() => {
@@ -464,6 +467,25 @@ export function ToolsPanel({
     return orderedItems.filter((item) => item.definition?.category?.trim() === selectedCategory);
   }, [orderedItems, selectedCategory]);
 
+  // Show the dashed creation hint card only when there is enough free vertical space below the tools
+  useEffect(() => {
+    const listEl = listRef.current;
+    const itemsEl = itemsWrapRef.current;
+    if (!listEl || !itemsEl) {
+      setHasFreeSpace(false);
+      return;
+    }
+    const measure = () => {
+      const freePx = listEl.clientHeight - itemsEl.offsetHeight - 40;
+      setHasFreeSpace(freePx >= 124);
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(listEl);
+    ro?.observe(itemsEl);
+    return () => ro?.disconnect();
+  }, [filteredItems.length, openToolIds]);
+
   const handleToggleScope = useCallback(async (meta: VibecoolMeta) => {
     const nextScope = meta.scope === 'local' ? 'shared' : 'local';
     await apiFetch('/tools/scope', {
@@ -544,6 +566,7 @@ export function ToolsPanel({
         </div>
       ) : (
         <div className="vc-list" ref={listRef}>
+          <div className="vc-list-items" ref={itemsWrapRef}>
           {filteredItems.map((item) => {
             const { meta, definition } = item;
             if (!definition) {
@@ -744,6 +767,27 @@ export function ToolsPanel({
               </div>
             );
           })}
+          </div>
+
+          {hasFreeSpace && (
+            <button
+              type="button"
+              className="vc-free-hint"
+              onClick={onNewTool}
+            >
+              <span className="vc-free-hint-icon" aria-hidden="true">
+                <Sparkles size={15} />
+              </span>
+              <span className="vc-free-hint-title">Build any tool you imagine</span>
+              <span className="vc-free-hint-desc">
+                Ask the agent in chat to create a Vibecool for any workflow — or edit any existing tool anytime.
+              </span>
+              <span className="vc-free-hint-cta">
+                <Plus size={12} />
+                <span>Create a Vibecool</span>
+              </span>
+            </button>
+          )}
         </div>
       )}
 

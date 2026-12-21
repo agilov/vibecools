@@ -236,7 +236,12 @@ export function getHostPickerScript(sessionToken: string): string {
         headerActionsEl.style.display = isFolded ? 'none' : 'inline-flex';
       }
       if (starWrapEl) {
-        starWrapEl.style.transform = isFolded ? 'translateY(-1px) scale(1.16)' : 'scale(1)';
+        if (isFolded) {
+          const edgeShiftX = dock === 'left' ? -1 : dock === 'right' ? 1 : 0;
+          starWrapEl.style.transform = 'translate(' + edgeShiftX + 'px, -1px) scale(1.16)';
+        } else {
+          starWrapEl.style.transform = 'scale(1)';
+        }
         starWrapEl.style.transition = 'transform 180ms ease';
       }
       if (dockBtnIconEl) {
