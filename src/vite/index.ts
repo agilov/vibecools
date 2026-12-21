@@ -799,6 +799,25 @@ export default function toggleVibecools(ctx) {
           return;
         }
 
+        if (req.method === 'POST' && route === '/effort') {
+          try {
+            const body = await readJsonBody<{ threadId?: string; effortId?: string }>(req);
+            if (!body.effortId) {
+              sendJson(res, 400, { ok: false, error: 'Missing effortId' });
+              return;
+            }
+            const thread = threadRegistry.getThread(body.threadId);
+            await thread.manager.setEffort(body.effortId);
+            sendJson(res, 200, { ok: true });
+          } catch (err) {
+            sendJson(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Invalid request',
+            });
+          }
+          return;
+        }
+
         if (req.method === 'POST' && route === '/mode') {
           try {
             const body = await readJsonBody<{ threadId?: string; modeId?: string }>(req);

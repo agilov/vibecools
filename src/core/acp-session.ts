@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { findBinaryInPath, getAcpProvider, type AcpProviderSpec } from './providers.ts';
 import type {
   ChatMessage,
+  EffortOption,
   ElementContext,
   FileAttachment,
   ModeOption,
@@ -360,6 +361,9 @@ export class AcpSessionManager extends EventEmitter {
   private model: string | null = process.env.AGENT_MODEL || 'gemini-4-neon-high';
   private availableModels: ModelOption[] = DEFAULT_MODELS;
   private usesConfigOptionModel = false;
+  private effort: string | null = null;
+  private availableEfforts: EffortOption[] = [];
+  private effortConfigId: string | null = null;
   private mode: string = process.env.AGENT_MODE || 'auto';
   private availableModes: ModeOption[] = DEFAULT_MODES;
   private availableCommands: SlashCommandOption[] = [];
@@ -425,6 +429,9 @@ export class AcpSessionManager extends EventEmitter {
     this.availableModels = [...next.defaultModels];
     this.model = next.defaultModels[0]?.modelId || null;
     this.usesConfigOptionModel = false;
+    this.effort = null;
+    this.availableEfforts = [];
+    this.effortConfigId = null;
     this.availableCommands = [];
     this.pendingPermissions.clear();
     this.emitEvent({ type: 'snapshot', data: this.getSnapshot() });
@@ -453,6 +460,8 @@ export class AcpSessionManager extends EventEmitter {
       sessionTitle: this.sessionTitle,
       model: this.model,
       availableModels: this.availableModels,
+      effort: this.effort,
+      availableEfforts: this.availableEfforts,
       mode: this.mode,
       availableModes: this.availableModes,
       availableCommands: this.availableCommands,
@@ -481,6 +490,8 @@ export class AcpSessionManager extends EventEmitter {
         sessionTitle: this.sessionTitle,
         model: this.model,
         availableModels: this.availableModels,
+        effort: this.effort,
+        availableEfforts: this.availableEfforts,
         mode: this.mode,
         availableModes: this.availableModes,
         availableCommands: this.availableCommands,
@@ -824,6 +835,28 @@ export class AcpSessionManager extends EventEmitter {
       } else if (targetModel) {
         this.model = targetModel;
       }
+    }
+
+    // Extract separate ACP effort/thought_level configOption (used by Claude Code;
+    // Codex & Antigravity already encode effort inside each modelId variant)
+    const effortConfigOpt = configOptions.find(
+      (c) =>
+        c &&
+        (c.category === 'thought_level' || c.id === 'effort') &&
+        Array.isArray(c.options),
+    );
+    if (this.usesConfigOptionModel && effortConfigOpt && Array.isArray(effortConfigOpt.options)) {
+      this.effortConfigId = typeof effortConfigOpt.id === 'string' ? effortConfigOpt.id : 'effort';
+      this.availableEfforts = (effortConfigOpt.options as Array<Record<string, unknown>>)
+        .filter((o) => o && typeof o.value === 'string' && typeof o.name === 'string')
+        .map((o) => ({ id: String(o.value), name: String(o.name) }));
+      const agentEffort =
+        typeof effortConfigOpt.currentValue === 'string' ? effortConfigOpt.currentValue : null;
+      this.effort = agentEffort || this.availableEfforts[0]?.id || null;
+    } else {
+      this.effortConfigId = null;
+      this.availableEfforts = [];
+      this.effort = null;
     }
 
     // Extract available modes & apply selected mode if different from agent default
@@ -1274,6 +1307,30 @@ export class AcpSessionManager extends EventEmitter {
             modelId,
           });
         }
+      } catch (err) {
+        this.error = err instanceof Error ? err.message : String(err);
+        this.emitStatus();
+      }
+    }
+  }
+
+  async setEffort(effortId: string): Promise<void> {
+    if (!effortId) return;
+    this.effort = effortId;
+    this.emitStatus();
+    if (
+      this.sessionId &&
+      this.effortConfigId &&
+      this.proc &&
+      !this.proc.killed &&
+      this.proc.exitCode === null
+    ) {
+      try {
+        await this.sendRpcRequest('session/set_config_option', {
+          sessionId: this.sessionId,
+          configId: this.effortConfigId,
+          value: effortId,
+        });
       } catch (err) {
         this.error = err instanceof Error ? err.message : String(err);
         this.emitStatus();

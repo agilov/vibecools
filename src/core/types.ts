@@ -115,6 +115,11 @@ export interface ModelOption {
   name: string;
 }
 
+export interface EffortOption {
+  id: string;
+  name: string;
+}
+
 export interface ModeOption {
   id: string;
   name: string;
@@ -168,6 +173,8 @@ export interface SessionSnapshot {
   sessionTitle: string | null;
   model: string | null;
   availableModels: ModelOption[];
+  effort: string | null;
+  availableEfforts: EffortOption[];
   mode: string;
   availableModes: ModeOption[];
   availableCommands: SlashCommandOption[];
@@ -229,6 +236,8 @@ export type ServerEvent =
         sessionTitle: string | null;
         model: string | null;
         availableModels: ModelOption[];
+        effort: string | null;
+        availableEfforts: EffortOption[];
         mode: string;
         availableModes: ModeOption[];
         availableCommands: SlashCommandOption[];

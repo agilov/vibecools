@@ -25,6 +25,7 @@ import {
   Square,
 } from 'lucide-react';
 import type {
+  EffortOption,
   ElementContext,
   FileAttachment,
   ModeOption,
@@ -58,6 +59,8 @@ interface RichChipComposerProps {
   availableModes: ModeOption[];
   model: string | null;
   availableModels: ModelOption[];
+  effort?: string | null;
+  availableEfforts?: EffortOption[];
   availableCommands: SlashCommandOption[];
   usage: UsageInfo | null;
   onSend: (
@@ -70,6 +73,7 @@ interface RichChipComposerProps {
   onTogglePick: () => void;
   onModeChange: (modeId: string) => void;
   onModelChange: (modelId: string) => void;
+  onEffortChange?: (effortId: string) => void;
   onProviderChange?: (providerId: string) => void;
   onWarmup?: () => void;
 }
@@ -212,6 +216,8 @@ function getFolderName(cwd: string): string {
 
 function formatEffortLabel(raw: string): string {
   const lower = raw.toLowerCase();
+  if (lower === 'default') return 'Default';
+  if (lower === 'max') return 'Max';
   if (lower === 'xhigh' || lower === 'extra high') return 'Extra High';
   if (lower === 'high') return 'High';
   if (lower === 'medium') return 'Medium';
@@ -221,10 +227,12 @@ function formatEffortLabel(raw: string): string {
 
 function effortOrder(effort: string): number {
   const lower = effort.toLowerCase();
+  if (lower === 'default') return -1;
   if (lower === 'low') return 0;
   if (lower === 'medium') return 1;
   if (lower === 'high') return 2;
   if (lower === 'extra high' || lower === 'xhigh') return 3;
+  if (lower === 'max') return 4;
   return 10;
 }
 
@@ -237,7 +245,12 @@ interface ModelGroup {
 function splitModelLabel(name: string): { base: string; tier?: string } {
   const match = name.match(/^(.+?)\s*\(([^)]+)\)$/);
   if (match) {
-    return { base: match[1].trim(), tier: formatEffortLabel(match[2].trim()) };
+    const inner = match[2].trim();
+    // Strip non-effort parentheticals like "Default (recommended)"
+    if (/^recommended$/i.test(inner)) {
+      return { base: match[1].trim() };
+    }
+    return { base: match[1].trim(), tier: formatEffortLabel(inner) };
   }
   return { base: name };
 }
@@ -367,6 +380,8 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       availableModes,
       model,
       availableModels,
+      effort,
+      availableEfforts = [],
       availableCommands,
       usage,
       onSend,
@@ -376,6 +391,7 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       onTogglePick,
       onModeChange,
       onModelChange,
+      onEffortChange,
       onProviderChange,
       onWarmup,
     },
@@ -431,6 +447,7 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
     const [menuOpen, setMenuOpen] = useState(false);
     const [menuView, setMenuView] = useState<'main' | 'commands' | 'modes'>('main');
     const [modelMenuOpen, setModelMenuOpen] = useState(false);
+    const [showLegacyModels, setShowLegacyModels] = useState(false);
     const [expandedGroupBase, setExpandedGroupBase] = useState<string | null>(null);
     const [providerMenuOpen, setProviderMenuOpen] = useState(false);
     const [contextOpen, setContextOpen] = useState(false);
@@ -2012,120 +2029,174 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
 
           <div className="dt-footer-right">
             {/* Custom accordion Model selector */}
-            {availableModels.length > 0 && (
-              <div className="dt-dropdown-wrap" ref={modelMenuRef}>
-                <button
-                  type="button"
-                  className="dt-meta-trigger"
-                  data-open={modelMenuOpen}
-                  onClick={() => {
-                    setModelMenuOpen((v) => {
-                      const next = !v;
-                      if (next) setExpandedGroupBase(activeModelSplit.base);
-                      return next;
-                    });
-                  }}
-                  aria-expanded={modelMenuOpen}
-                  aria-label="Select model"
-                >
-                  <span className="dt-meta-primary">{activeModelSplit.base}</span>
-                  {activeModelSplit.tier && (
-                    <span className="dt-meta-secondary">{activeModelSplit.tier}</span>
-                  )}
-                  {isWelcome && <ChevronDown size={12} className="dt-meta-caret" />}
-                </button>
+            {availableModels.length > 0 && (() => {
+              const PRIMARY_LIMIT = 5;
+              const primaryGroups = modelGroups.slice(0, PRIMARY_LIMIT);
+              const legacyGroups = modelGroups.slice(PRIMARY_LIMIT);
+              const activeInLegacy = legacyGroups.some((g) => g.base === activeModelSplit.base);
+              const activeEffortDisplay =
+                activeModelSplit.tier ||
+                (availableEfforts.length > 0 && effort ? formatEffortLabel(effort) : undefined);
 
-                {modelMenuOpen && (
+              const renderGroup = (group: ModelGroup) => {
+                const isActiveGroup = group.base === activeModelSplit.base;
+                const isExpanded = expandedGroupBase === group.base;
+                const activeVariant =
+                  group.variants.find((v) => v.modelId === activeModelObj?.modelId) ??
+                  group.variants.find((v) => v.effort === 'Medium') ??
+                  group.variants[0];
+                const hasMultiple = group.variants.length > 1;
+
+                return (
                   <div
-                    className="dt-custom-popover dt-model-popover dt-popover-right"
-                    data-dir="up"
-                    role="menu"
+                    key={group.base}
+                    className="dt-model-acc-item"
+                    data-expanded={isExpanded}
                   >
-                    <div className="dt-model-popover-header">Model</div>
-                    <div className="dt-model-list">
-                      {modelGroups.map((group) => {
-                        const isActiveGroup = group.base === activeModelSplit.base;
-                        const isExpanded = expandedGroupBase === group.base;
-                        const activeVariant =
-                          group.variants.find((v) => v.modelId === activeModelObj?.modelId) ??
-                          group.variants.find((v) => v.effort === 'Medium') ??
-                          group.variants[0];
-                        const hasMultiple = group.variants.length > 1;
+                    <button
+                      type="button"
+                      className="dt-menu-item dt-model-row"
+                      data-active={isActiveGroup}
+                      aria-expanded={hasMultiple ? isExpanded : undefined}
+                      onClick={() => {
+                        if (hasMultiple) {
+                          setExpandedGroupBase((cur) => (cur === group.base ? null : group.base));
+                        } else if (activeVariant) {
+                          onModelChange(activeVariant.modelId);
+                          if (availableEfforts.length === 0) setModelMenuOpen(false);
+                        }
+                      }}
+                    >
+                      <ModelFamilyIcon family={group.family} />
+                      <span className="dt-model-opt-name">
+                        <span className="dt-model-row-base">{group.base}</span>
+                        {activeVariant?.effort && (
+                          <span className="dt-model-opt-tier">{activeVariant.effort}</span>
+                        )}
+                      </span>
+                      {hasMultiple ? (
+                        <ChevronDown
+                          size={13}
+                          className="dt-model-acc-chevron"
+                          data-open={isExpanded}
+                        />
+                      ) : (
+                        isActiveGroup && <Check size={13} className="dt-menu-check" />
+                      )}
+                    </button>
 
-                        return (
-                          <div
-                            key={group.base}
-                            className="dt-model-acc-item"
-                            data-expanded={isExpanded}
-                          >
+                    {hasMultiple && isExpanded && (
+                      <div
+                        className="dt-model-acc-body"
+                        role="group"
+                        aria-label={`Effort for ${group.base}`}
+                      >
+                        {group.variants.map((v) => {
+                          const isSelected = v.modelId === activeModelObj?.modelId;
+                          return (
                             <button
+                              key={v.modelId}
                               type="button"
-                              className="dt-menu-item dt-model-row"
-                              data-active={isActiveGroup}
-                              aria-expanded={hasMultiple ? isExpanded : undefined}
+                              className="dt-effort-row"
+                              data-selected={isSelected}
                               onClick={() => {
-                                if (hasMultiple) {
-                                  setExpandedGroupBase((cur) =>
-                                    cur === group.base ? null : group.base,
-                                  );
-                                } else if (activeVariant) {
-                                  onModelChange(activeVariant.modelId);
-                                  setModelMenuOpen(false);
-                                }
+                                onModelChange(v.modelId);
+                                setModelMenuOpen(false);
                               }}
                             >
-                              <ModelFamilyIcon family={group.family} />
-                              <span className="dt-model-opt-name">
-                                <span className="dt-model-row-base">{group.base}</span>
-                                {activeVariant?.effort && (
-                                  <span className="dt-model-opt-tier">{activeVariant.effort}</span>
-                                )}
-                              </span>
-                              {hasMultiple ? (
-                                <ChevronDown
-                                  size={13}
-                                  className="dt-model-acc-chevron"
-                                  data-open={isExpanded}
-                                />
-                              ) : (
-                                isActiveGroup && <Check size={13} className="dt-menu-check" />
-                              )}
+                              <span>{v.effort || v.modelId}</span>
+                              {isSelected && <Check size={13} className="dt-menu-check" />}
                             </button>
-
-                            {hasMultiple && isExpanded && (
-                              <div
-                                className="dt-model-acc-body"
-                                role="group"
-                                aria-label={`Effort for ${group.base}`}
-                              >
-                                {group.variants.map((v) => {
-                                  const isSelected = v.modelId === activeModelObj?.modelId;
-                                  return (
-                                    <button
-                                      key={v.modelId}
-                                      type="button"
-                                      className="dt-effort-row"
-                                      data-selected={isSelected}
-                                      onClick={() => {
-                                        onModelChange(v.modelId);
-                                        setModelMenuOpen(false);
-                                      }}
-                                    >
-                                      <span>{v.effort || v.modelId}</span>
-                                      {isSelected && <Check size={13} className="dt-menu-check" />}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            )}
+                );
+              };
+
+              return (
+                <div className="dt-dropdown-wrap" ref={modelMenuRef}>
+                  <button
+                    type="button"
+                    className="dt-meta-trigger"
+                    data-open={modelMenuOpen}
+                    onClick={() => {
+                      setModelMenuOpen((v) => {
+                        const next = !v;
+                        if (next) {
+                          setExpandedGroupBase(activeModelSplit.base);
+                          if (activeInLegacy) setShowLegacyModels(true);
+                        }
+                        return next;
+                      });
+                    }}
+                    aria-expanded={modelMenuOpen}
+                    aria-label="Select model"
+                  >
+                    <span className="dt-meta-primary">{activeModelSplit.base}</span>
+                    {activeEffortDisplay && (
+                      <span className="dt-meta-secondary">{activeEffortDisplay}</span>
+                    )}
+                    {isWelcome && <ChevronDown size={12} className="dt-meta-caret" />}
+                  </button>
+
+                  {modelMenuOpen && (
+                    <div
+                      className="dt-custom-popover dt-model-popover dt-popover-right"
+                      data-dir="up"
+                      role="menu"
+                    >
+                      <div className="dt-model-popover-header">Model</div>
+                      <div className="dt-model-list">
+                        {primaryGroups.map(renderGroup)}
+
+                        {legacyGroups.length > 0 && (
+                          <div className="dt-model-legacy-section">
+                            <button
+                              type="button"
+                              className="dt-model-legacy-toggle"
+                              aria-expanded={showLegacyModels}
+                              onClick={() => setShowLegacyModels((v) => !v)}
+                            >
+                              <span>Older models ({legacyGroups.length})</span>
+                              <ChevronDown
+                                size={12}
+                                className="dt-model-acc-chevron"
+                                data-open={showLegacyModels}
+                              />
+                            </button>
+                            {showLegacyModels && legacyGroups.map(renderGroup)}
+                          </div>
+                        )}
+                      </div>
+
+                      {availableEfforts.length > 0 && (
+                        <div className="dt-model-effort-footer" role="group" aria-label="Reasoning effort">
+                          <span className="dt-model-effort-label">Effort</span>
+                          <div className="dt-model-effort-pills">
+                            {availableEfforts.map((opt) => {
+                              const isSelected = opt.id === effort;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  className="dt-model-effort-pill"
+                                  data-active={isSelected}
+                                  onClick={() => onEffortChange?.(opt.id)}
+                                >
+                                  {formatEffortLabel(opt.name)}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
 
             {/* Context progress capsule (only in active chat state) */}
             {!isWelcome && (

@@ -25,6 +25,7 @@ import {
   PICKER_CHANNEL_NAME,
   type ChatMessage,
   type ChatPart,
+  type EffortOption,
   type ElementContext,
   type FileAttachment,
   type ModeOption,
@@ -455,6 +456,8 @@ export function DevToolsChatApp() {
   const [isRunning, setIsRunning] = useState(false);
   const [model, setModel] = useState<string | null>(null);
   const [availableModels, setAvailableModels] = useState<ModelOption[]>([]);
+  const [effort, setEffort] = useState<string | null>(null);
+  const [availableEfforts, setAvailableEfforts] = useState<EffortOption[]>([]);
   const [mode, setMode] = useState<string>('auto');
   const [availableModes, setAvailableModes] = useState<ModeOption[]>([]);
   const [availableCommands, setAvailableCommands] = useState<SlashCommandOption[]>([]);
@@ -502,6 +505,8 @@ export function DevToolsChatApp() {
           setIsRunning(parsed.data.isRunning);
           setModel(parsed.data.model);
           setAvailableModels(parsed.data.availableModels);
+          setEffort(parsed.data.effort ?? null);
+          setAvailableEfforts(parsed.data.availableEfforts ?? []);
           setMode(parsed.data.mode);
           setAvailableModes(parsed.data.availableModes);
           setAvailableCommands(parsed.data.availableCommands);
@@ -523,6 +528,8 @@ export function DevToolsChatApp() {
           setIsRunning(parsed.data.isRunning);
           setModel(parsed.data.model);
           setAvailableModels(parsed.data.availableModels);
+          setEffort(parsed.data.effort ?? null);
+          setAvailableEfforts(parsed.data.availableEfforts ?? []);
           setMode(parsed.data.mode);
           setAvailableModes(parsed.data.availableModes);
           setAvailableCommands(parsed.data.availableCommands);
@@ -889,6 +896,22 @@ export function DevToolsChatApp() {
         modelId,
       }),
     });
+  }, []);
+
+  const handleEffortChange = useCallback(async (effortId: string) => {
+    setEffort(effortId);
+    try {
+      await apiFetch('/effort', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          threadId: activeThreadIdRef.current || undefined,
+          effortId,
+        }),
+      });
+    } catch {
+      // ignore
+    }
   }, []);
 
   const handleModeChange = useCallback(async (modeId: string) => {
@@ -1343,31 +1366,93 @@ export function DevToolsChatApp() {
           </div>
         )}
 
-        {error && (
-          <div className="dt-error-banner" role="alert">
-            <span>{error}</span>
-            {/(auth|login|sign in|unauthoriz|ENOENT|not found|exited)/i.test(error) && (
-              <button
-                type="button"
-                className="dt-error-setup-btn"
-                onClick={() => {
-                  setShowOnboardingOverride(true);
-                  void refreshProviders(true);
-                }}
-              >
-                Setup
-              </button>
-            )}
-            <button
-              type="button"
-              className="dt-icon-btn"
-              onClick={() => setError(null)}
-              aria-label="Dismiss error"
-            >
-              <X size={13} />
-            </button>
-          </div>
-        )}
+        {error && (() => {
+          const isRateLimit = /(429|rate.?limit|quota|overloaded|limit reached|usage limit|too many requests|credit|capacity)/i.test(error);
+          const isContextLimit = /(context.?length|too many tokens|prompt is too long|max.?tokens|context window)/i.test(error);
+          const isAuthErr = !isRateLimit && !isContextLimit && /(auth|login|sign in|unauthoriz|ENOENT|not found|exited)/i.test(error);
+          const readyAlt = providers.find((p) => p.health === 'ready' && p.id !== providerId && p.id !== 'mock');
+          const lastUserMsg = [...messages].reverse().find((m) => m.role === 'user');
+
+          return (
+            <div className="dt-error-banner" data-kind={isRateLimit ? 'limit' : isContextLimit ? 'context' : 'error'} role="alert">
+              <div className="dt-error-content">
+                {isRateLimit && <strong className="dt-error-title">Usage limit reached</strong>}
+                {isContextLimit && <strong className="dt-error-title">Context window full</strong>}
+                <span className="dt-error-msg">{error}</span>
+              </div>
+              <div className="dt-error-actions">
+                {isRateLimit && lastUserMsg && (
+                  <button
+                    type="button"
+                    className="dt-error-setup-btn"
+                    onClick={() => {
+                      setError(null);
+                      const textPart = lastUserMsg.parts.find((p) => p.type === 'text');
+                      if (textPart && textPart.type === 'text') {
+                        void sendSegments([{ type: 'text', text: textPart.text }]);
+                      }
+                    }}
+                  >
+                    Retry
+                  </button>
+                )}
+                {isRateLimit && readyAlt && (
+                  <button
+                    type="button"
+                    className="dt-error-setup-btn"
+                    onClick={() => void handleProviderChange(readyAlt.id)}
+                  >
+                    Use {readyAlt.name}
+                  </button>
+                )}
+                {isContextLimit && (
+                  <>
+                    <button
+                      type="button"
+                      className="dt-error-setup-btn"
+                      onClick={() => {
+                        setError(null);
+                        void sendSegments([{ type: 'text', text: '/compact' }]);
+                      }}
+                    >
+                      /compact
+                    </button>
+                    <button
+                      type="button"
+                      className="dt-error-setup-btn"
+                      onClick={() => {
+                        setError(null);
+                        void handleCreateThread();
+                      }}
+                    >
+                      New chat
+                    </button>
+                  </>
+                )}
+                {isAuthErr && (
+                  <button
+                    type="button"
+                    className="dt-error-setup-btn"
+                    onClick={() => {
+                      setShowOnboardingOverride(true);
+                      void refreshProviders(true);
+                    }}
+                  >
+                    Setup
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dt-icon-btn"
+                  onClick={() => setError(null)}
+                  aria-label="Dismiss error"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
 
         {activeView === 'tools' ? (
           <ToolsPanel
@@ -1406,6 +1491,8 @@ export function DevToolsChatApp() {
                 availableModes={availableModes}
                 model={model}
                 availableModels={availableModels}
+                effort={effort}
+                availableEfforts={availableEfforts}
                 availableCommands={availableCommands}
                 usage={usage}
                 onSend={sendSegments}
@@ -1413,6 +1500,7 @@ export function DevToolsChatApp() {
                 onTogglePick={togglePicker}
                 onModeChange={handleModeChange}
                 onModelChange={handleModelChange}
+                onEffortChange={(id) => void handleEffortChange(id)}
                 onProviderChange={(id) => void handleProviderChange(id)}
                 onWarmup={handleWarmup}
               />
@@ -1513,6 +1601,8 @@ export function DevToolsChatApp() {
                 availableModes={availableModes}
                 model={model}
                 availableModels={availableModels}
+                effort={effort}
+                availableEfforts={availableEfforts}
                 availableCommands={availableCommands}
                 usage={usage}
                 onSend={sendSegments}
@@ -1522,6 +1612,7 @@ export function DevToolsChatApp() {
                 onTogglePick={togglePicker}
                 onModeChange={handleModeChange}
                 onModelChange={handleModelChange}
+                onEffortChange={(id) => void handleEffortChange(id)}
                 onWarmup={handleWarmup}
               />
             </div>

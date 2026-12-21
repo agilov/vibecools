@@ -3741,3 +3741,133 @@ body,
   opacity: 1;
   color: #c4b5fd;
 }
+
+/* ── Model Popover Max-Height, Legacy Spoiler & Effort Footer ────────────── */
+
+.dt-model-popover {
+  display: flex;
+  flex-direction: column;
+  max-height: min(360px, calc(100vh - 110px));
+}
+
+.dt-model-list {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+.dt-model-legacy-section {
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.dt-model-legacy-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dt-text-muted, #8e8e98);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.dt-model-legacy-toggle:hover {
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--dt-text, #f4f4f5);
+}
+
+.dt-model-effort-footer {
+  padding: 8px 10px 9px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.dt-model-effort-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--dt-text-muted, #8e8e98);
+}
+
+.dt-model-effort-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.dt-model-effort-pill {
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--dt-text-muted, #a1a1aa);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.dt-model-effort-pill:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--dt-text, #f4f4f5);
+}
+
+.dt-model-effort-pill[data-active='true'] {
+  border-color: rgba(167, 139, 250, 0.5);
+  background: rgba(139, 92, 246, 0.2);
+  color: #ede9fe;
+}
+
+/* ── Smart Error Banner (Rate Limit / Context Window) ────────────────────── */
+
+.dt-error-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+
+.dt-error-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.dt-error-msg {
+  font-size: 11.5px;
+  opacity: 0.9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+}
+
+.dt-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.dt-error-banner[data-kind='limit'] {
+  background: rgba(245, 158, 11, 0.14);
+  border-bottom-color: rgba(245, 158, 11, 0.3);
+  color: #fde68a;
+}
+
+.dt-error-banner[data-kind='context'] {
+  background: rgba(139, 92, 246, 0.15);
+  border-bottom-color: rgba(139, 92, 246, 0.35);
+  color: #e9d5ff;
+}
