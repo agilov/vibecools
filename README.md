@@ -21,6 +21,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/version-0.0.1--alpha-a78bfa?style=flat-square" alt="Alpha 0.0.1" />
   <img src="https://img.shields.io/badge/vite-8%2B-41d1ff?style=flat-square&logo=vite&logoColor=white" alt="Vite 8+" />
+  <img src="https://img.shields.io/badge/runtime-Node%2020%2B%20%7C%20Bun-f472b6?style=flat-square" alt="Node 20+ | Bun" />
   <img src="https://img.shields.io/badge/protocol-ACP%20%2B%20MCP-8b5cf6?style=flat-square" alt="ACP + MCP" />
   <img src="https://img.shields.io/badge/license-MIT-34d399?style=flat-square" alt="MIT License" />
 </p>
@@ -36,33 +37,46 @@ Every web project accumulates bespoke debugging chores: switching themes, mockin
 - **Agent-crafted `.vibecools/` tools** — Ask in chat (*"make a tool to switch user plans"* or `/vibecool-new`) and the agent writes a typed `.tool.tsx` (+ optional `.server.ts` Node action) that hot-reloads straight into your Tools deck with zero page reload.
 - **Local vs. Shared by design** — `.vibecools/local/` is gitignored for personal hacks; `.vibecools/shared/` is committed for the whole team. Flip any tool between `local` and `shared` in one click.
 - **Built-in Live Page MCP (`vite-page`)** — Your agent sees the exact tab you're looking at, reads DOM/console errors, captures clean screenshots (excluding DevTools overlays), and drives a visible animated cursor across your app — no external headless browser needed.
-- **Isolated & Crash-Proof** — Runs inside an isolated floating `iframe` outside your app's `#root`, surviving React crashes and `⌘R` reloads. Folds into a `32×32` floating crystal (`⌘.` / `Ctrl+.` / `Esc` / double-click header).
-- **Full ACP Chat Experience** — Powered by the [Agent Client Protocol](https://agentclientprotocol.com/) (`agy acp` today; `claude` & `codex` adapters next) with multi-thread conversations persisted across dev-server restarts, inline DOM element chips (`⌘+Click` multi-select), `@file` mentions, `/` slash-command autocomplete with argument hints, voice notes, queued messages, and live plan checklists.
+- **Isolated, Dockable & Crash-Proof** — Runs inside an isolated `iframe` outside your app's `#root`, surviving React crashes and `⌘R` reloads. Dock it left/right (squeezing page content cleanly) or float it; fold into a compact crystal (`⌘.` / `Ctrl+.` / `Esc` / double-click header). Zero React peer dependency — works in React, Vue, Svelte, Solid, and Vanilla projects via the pre-built standalone panel.
+- **Full ACP Chat Experience** — Powered by the [Agent Client Protocol](https://agentclientprotocol.com/) with **Claude Code**, **Codex**, and **Antigravity** out of the box (including guided onboarding, model & reasoning effort controls, and smart rate/context-limit recovery), multi-thread conversations persisted across restarts, inline DOM element chips (`⌘+Click` multi-select), one-click **page & area screenshots**, `@file` mentions, `/` slash-command autocomplete, voice notes, queued messages, and live plan checklists.
+- **Works With or Without Vite (Node.js & Bun)** — Drop into `vite.config.ts`, or run the standalone CLI proxy (`npx vibecools --proxy http://localhost:3000` / `bunx vibecools --proxy http://localhost:3000`) in front of Next.js, Webpack, Rails, Go, or any local dev server.
 
 ---
 
 ## Quick Start
 
+### Vite Plugin (React, Vue, Svelte, Solid, Vanilla — Node.js or Bun)
+
 ```bash
 pnpm add -D vibecools
+# or: bun add -d vibecools
 ```
 
 Add `vibecools()` to your `vite.config.ts`:
 
 ```ts
 import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
 import { vibecools } from 'vibecools';
 
 export default defineConfig({
   devtools: { apply: 'serve' },
-  plugins: [react(), vibecools()],
+  plugins: [vibecools()],
 });
 ```
 
-Start your dev server (`pnpm dev`), click the **Vibecools** crystal in Vite DevTools (or press `⌘.` / `Ctrl+.`), and start building tools.
+Start your dev server (`pnpm dev` or `bun --bun run dev`), click the **Vibecools** crystal in Vite DevTools (or press `⌘.` / `Ctrl+.`), and start building tools.
 
-> **Production safe:** Vibecools uses `apply: 'serve'` — zero bytes are shipped in `vite build`.
+### Standalone CLI Proxy (Next.js, Webpack, Rails, Go, etc.)
+
+```bash
+npx vibecools --proxy http://localhost:3000
+# or with Bun:
+bunx vibecools --proxy http://localhost:3000 --port 4173
+```
+
+Open `http://localhost:4173` — Vibecools injects its isolated shell, live page MCP, and `.vibecools/` tools deck right on top of any local server.
+
+> **Production safe:** The Vite plugin uses `apply: 'serve'` — zero bytes are shipped in `vite build`.
 
 ---
 
@@ -112,9 +126,10 @@ Vibecools separates the framework-agnostic runtime from the Vite adapter so futu
 
 ```
 src/
-├── core/      # Pure Node.js: ACP sessions, ThreadRegistry, Live Page MCP, VibecoolsManager, security
-├── vite/      # Thin Vite plugin adapter + host floating shell & DOM picker
-├── panel/     # Isolated React 19 Chat + Tools UI & virtual:vibecools-sdk
+├── core/      # Pure Node.js/Bun: ACP sessions, ThreadRegistry, Live Page MCP, VibecoolsManager, HTTP handler, security
+├── vite/      # Thin Vite plugin adapter + host floating/dockable shell & DOM picker
+├── panel/     # Isolated React 19 Chat + Tools UI (pre-built into dist/panel/) & virtual:vibecools-sdk
+├── cli.ts     # Standalone CLI proxy (`npx vibecools --proxy <url>`)
 └── index.ts   # Public library entrypoint
 ```
 
@@ -122,14 +137,14 @@ src/
 
 ## Roadmap
 
-- [x] Isolated floating shell, DOM element chips, `@file` mentions, `/` slash autocomplete, voice notes
+- [x] Isolated floating & left/right dockable shell, DOM element chips, page & area screenshots, `@file` mentions, `/` slash autocomplete, voice notes
 - [x] Built-in `vite-page` MCP with animated cursor & clean screenshots
 - [x] Multi-thread conversations persisted across dev-server restarts (`session/resume` + `session/load`)
-- [x] `.vibecools/{local,shared}` live tool deck with drag-and-drop ordering & `*.server.ts` RPC
+- [x] `.vibecools/{local,shared}` live tool deck with drag-and-drop ordering, reload-free watcher, new-tool notifications & `*.server.ts` RPC
 - [x] Per-server ephemeral auth token + Origin/CSRF + path-traversal hardening
-- [ ] Pre-built standalone panel bundle (zero React requirement for Vue / Svelte / Solid projects)
-- [ ] Additional ACP providers (`claude-agent-acp`, `codex-acp`) & universal `config_option` controls
-- [ ] Standalone CLI proxy (`npx vibecools --proxy http://localhost:3000`) for non-Vite servers
+- [x] Pre-built standalone panel bundle (zero React requirement for Vue / Svelte / Solid / Vanilla projects)
+- [x] Additional ACP providers (`claude-agent-acp`, `codex-acp`, `agy acp`) & universal `config_option` model/effort controls
+- [x] Standalone CLI proxy (`npx vibecools --proxy http://localhost:3000`) & full Bun runtime support
 
 ---
 

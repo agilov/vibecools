@@ -23,49 +23,84 @@ import {
   Trash2,
   Wrench,
 } from 'lucide-react';
-import { vibecools as initialVibecools, type LoadedVibecool } from 'virtual:vibecools-registry';
+import type { VibecoolMeta } from '../../core/types';
+import { apiFetch, apiUrl } from '../api';
+import {
+  VIBECOOL_UI,
+  type VibecoolContext,
+  type VibecoolDefinition,
+} from '../vibecools-sdk';
 
-const registryListeners = new Set<(tools: LoadedVibecool[]) => void>();
-let latestRegistry: LoadedVibecool[] = initialVibecools;
+export interface LoadedVibecool {
+  meta: VibecoolMeta;
+  definition: VibecoolDefinition | null;
+}
+
+type RegistryListener = (tools: LoadedVibecool[], isInitial: boolean) => void;
+const registryListeners = new Set<RegistryListener>();
+let latestRegistry: LoadedVibecool[] = [];
+let registryLoadedOnce = false;
+
+function getRegistryUrl(): string {
+  const custom = (window as unknown as { __VIBECOOLS_REGISTRY_URL__?: string })
+    .__VIBECOOLS_REGISTRY_URL__;
+  return custom || '/@id/__x00__virtual:vibecools-registry';
+}
+
+export async function reloadVibecoolsRegistry(): Promise<void> {
+  try {
+    const base = getRegistryUrl();
+    const sep = base.includes('?') ? '&' : '?';
+    const newMod = (await import(/* @vite-ignore */ `${base}${sep}t=${Date.now()}`)) as {
+      vibecools?: LoadedVibecool[];
+      default?: LoadedVibecool[];
+    };
+    const next = newMod?.vibecools ?? newMod?.default;
+    if (Array.isArray(next)) {
+      const isInitial = !registryLoadedOnce;
+      registryLoadedOnce = true;
+      latestRegistry = next;
+      for (const fn of registryListeners) fn(latestRegistry, isInitial);
+    }
+  } catch {
+    // Registry may be empty or unavailable in standalone preview
+  }
+}
 
 export function getLatestVibecools(): LoadedVibecool[] {
   return latestRegistry;
 }
 
-export function subscribeVibecoolsRegistry(fn: (tools: LoadedVibecool[]) => void): () => void {
+export function isVibecoolsRegistryLoaded(): boolean {
+  return registryLoadedOnce;
+}
+
+export function subscribeVibecoolsRegistry(fn: RegistryListener): () => void {
   registryListeners.add(fn);
   return () => {
     registryListeners.delete(fn);
   };
 }
 
-if (import.meta.hot) {
-  import.meta.hot.accept('virtual:vibecools-registry', (newMod) => {
-    const next = (newMod?.vibecools ?? newMod?.default) as LoadedVibecool[] | undefined;
-    if (Array.isArray(next)) {
-      latestRegistry = next;
-      for (const fn of registryListeners) fn(latestRegistry);
+// Kick off initial dynamic registry load & subscribe to live updates (both Vite HMR and SSE fallback)
+if (typeof window !== 'undefined') {
+  void reloadVibecoolsRegistry();
+
+  if (import.meta.hot) {
+    import.meta.hot.on('vibecools:updated', () => {
+      void reloadVibecoolsRegistry();
+    });
+  } else if (typeof EventSource !== 'undefined') {
+    try {
+      const es = new EventSource(apiUrl('/tools/events'));
+      es.onmessage = () => {
+        void reloadVibecoolsRegistry();
+      };
+    } catch {
+      // ignore if SSE unavailable
     }
-  });
-  import.meta.hot.on('vibecools:updated', () => {
-    void import(/* @vite-ignore */ `/@id/__x00__virtual:vibecools-registry?t=${Date.now()}`)
-      .then((newMod: { vibecools?: LoadedVibecool[]; default?: LoadedVibecool[] }) => {
-        const next = newMod?.vibecools ?? newMod?.default;
-        if (Array.isArray(next)) {
-          latestRegistry = next;
-          for (const fn of registryListeners) fn(latestRegistry);
-        }
-      })
-      .catch(() => {});
-  });
+  }
 }
-import type { VibecoolMeta } from '../../core/types';
-import { apiFetch } from '../api';
-import {
-  VIBECOOL_UI,
-  type VibecoolContext,
-  type VibecoolDefinition,
-} from '../vibecools-sdk';
 
 interface ToolErrorBoundaryProps {
   toolId: string;

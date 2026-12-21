@@ -24,26 +24,30 @@
     "dev-tools",
     "agent"
   ],
+  "bin": {
+    "vibecools": "./dist/cli.js"
+  },
   "exports": {
     ".": {
-      "types": "./src/index.ts",
-      "default": "./src/index.ts"
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
     },
     "./sdk": {
-      "types": "./src/panel/vibecools-sdk.tsx",
-      "default": "./src/panel/vibecools-sdk.tsx"
+      "types": "./dist/types/panel/vibecools-sdk.d.ts",
+      "import": "./dist/sdk.js"
     }
   },
   "files": [
-    "src",
+    "dist",
     "assets",
-    "devtools-panel.html",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build:panel": "vite build --config vite.config.panel.ts",
+    "build:lib": "vite build --config vite.config.lib.ts && tsc -p tsconfig.build.json",
+    "build": "tsc --noEmit && vite build --config vite.config.lib.ts && vite build --config vite.config.panel.ts && tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "preview": "vite preview",
     "test:e2e": "playwright test",

@@ -1,7 +1,18 @@
+import * as React from 'react';
 import { Component, StrictMode, type ErrorInfo, type ReactNode } from 'react';
+import * as ReactJsxRuntime from 'react/jsx-runtime';
 import { createRoot } from 'react-dom/client';
 import { DevToolsChatApp } from './App';
+import * as VibecoolsSdk from './vibecools-sdk';
 import './styles.css';
+
+// Expose the panel's bundled React 19 + SDK so `.vibecools/*.tool.tsx` files
+// work in ANY host project (Vue, Svelte, Solid, Vanilla, React 18/19) with zero peer deps.
+(window as unknown as Record<string, unknown>).__VIBECOOLS_RUNTIME__ = {
+  React,
+  jsxRuntime: ReactJsxRuntime,
+  sdk: VibecoolsSdk,
+};
 
 interface ErrorBoundaryState {
   error: Error | null;

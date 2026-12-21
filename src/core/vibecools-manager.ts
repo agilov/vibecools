@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { ViteDevServer } from 'vite';
 import type { VibecoolHistoryEntry, VibecoolMeta } from './types.ts';
 
@@ -178,7 +179,7 @@ export class VibecoolsManager {
   }
 
   async runServerAction(
-    server: ViteDevServer,
+    server: ViteDevServer | null,
     toolIdOrSlug: string,
     action: string,
     payload: unknown,
@@ -193,7 +194,11 @@ export class VibecoolsManager {
 
     const absServer = this.assertInsideBase(path.join(this.rootDir, meta.serverPath));
     try {
-      const mod = (await server.ssrLoadModule(absServer)) as Record<string, unknown>;
+      const mod = (
+        server
+          ? await server.ssrLoadModule(absServer)
+          : await import(`${pathToFileURL(absServer).href}?t=${Date.now()}`)
+      ) as Record<string, unknown>;
       const defaultObj =
         mod.default && typeof mod.default === 'object'
           ? (mod.default as Record<string, unknown>)

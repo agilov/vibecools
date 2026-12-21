@@ -56,6 +56,7 @@ import { ToolCallCard } from './components/ToolCallCard';
 import {
   ToolsPanel,
   getLatestVibecools,
+  isVibecoolsRegistryLoaded,
   subscribeVibecoolsRegistry,
 } from './components/ToolsPanel';
 
@@ -480,18 +481,31 @@ export function DevToolsChatApp() {
       }
     };
 
-    try {
-      const stored = sessionStorage.getItem(KNOWN_KEY);
-      if (stored) {
-        const prev = new Set<string>(JSON.parse(stored) as string[]);
-        notifyIfNew(getLatestVibecools(), prev);
-      } else {
-        sessionStorage.setItem(KNOWN_KEY, JSON.stringify([...knownToolIdsRef.current]));
+    const handleInitial = (initialTools: ReturnType<typeof getLatestVibecools>) => {
+      try {
+        const stored = sessionStorage.getItem(KNOWN_KEY);
+        if (stored) {
+          const prev = new Set<string>(JSON.parse(stored) as string[]);
+          notifyIfNew(initialTools, prev);
+        } else {
+          knownToolIdsRef.current = new Set(initialTools.map((t) => t.meta.id));
+          sessionStorage.setItem(KNOWN_KEY, JSON.stringify([...knownToolIdsRef.current]));
+        }
+      } catch {
+        knownToolIdsRef.current = new Set(initialTools.map((t) => t.meta.id));
       }
-    } catch {}
+    };
 
-    return subscribeVibecoolsRegistry((nextTools) => {
-      notifyIfNew(nextTools, knownToolIdsRef.current);
+    if (isVibecoolsRegistryLoaded()) {
+      handleInitial(getLatestVibecools());
+    }
+
+    return subscribeVibecoolsRegistry((nextTools, isInitial) => {
+      if (isInitial) {
+        handleInitial(nextTools);
+      } else {
+        notifyIfNew(nextTools, knownToolIdsRef.current);
+      }
     });
   }, []);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readStoredThreadId());
@@ -745,17 +759,13 @@ export function DevToolsChatApp() {
 
   // Highlight the Tools button when the agent creates/updates a tool while in Chat view
   useEffect(() => {
-    if (!import.meta.hot) return;
-    const onToolsUpdated = () => {
+    return subscribeVibecoolsRegistry((_next, isInitial) => {
+      if (isInitial) return;
       setActiveView((curr) => {
         if (curr === 'chat') setHasNewTool(true);
         return curr;
       });
-    };
-    import.meta.hot.on('vibecools:updated', onToolsUpdated);
-    return () => {
-      import.meta.hot?.off('vibecools:updated', onToolsUpdated);
-    };
+    });
   }, []);
 
   useEffect(() => {
