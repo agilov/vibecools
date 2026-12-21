@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { getAcpProvider, type AcpProviderSpec } from './providers.ts';
+import { findBinaryInPath, getAcpProvider, type AcpProviderSpec } from './providers.ts';
 import type {
   ChatMessage,
   ElementContext,
@@ -359,6 +359,7 @@ export class AcpSessionManager extends EventEmitter {
   private sessionTitle: string | null = null;
   private model: string | null = process.env.AGENT_MODEL || 'gemini-4-neon-high';
   private availableModels: ModelOption[] = DEFAULT_MODELS;
+  private usesConfigOptionModel = false;
   private mode: string = process.env.AGENT_MODE || 'auto';
   private availableModes: ModeOption[] = DEFAULT_MODES;
   private availableCommands: SlashCommandOption[] = [];
@@ -423,6 +424,7 @@ export class AcpSessionManager extends EventEmitter {
     this.stderrBuffer = '';
     this.availableModels = [...next.defaultModels];
     this.model = next.defaultModels[0]?.modelId || null;
+    this.usesConfigOptionModel = false;
     this.availableCommands = [];
     this.pendingPermissions.clear();
     this.emitEvent({ type: 'snapshot', data: this.getSnapshot() });
@@ -595,6 +597,12 @@ export class AcpSessionManager extends EventEmitter {
 
     const env = { ...process.env };
     delete env.CLAUDECODE;
+    if (this.provider.id === 'claude' && !env.CLAUDE_CODE_EXECUTABLE) {
+      const claudeBin = findBinaryInPath('claude');
+      if (claudeBin) {
+        env.CLAUDE_CODE_EXECUTABLE = claudeBin;
+      }
+    }
 
     const child = spawn(this.provider.command, this.provider.args, {
       cwd: this.cwd,
@@ -746,20 +754,46 @@ export class AcpSessionManager extends EventEmitter {
     this.resumeSessionId = sid;
     this.emitEvent({ type: 'session_bound', data: { sessionId: sid } });
 
-    // Extract available models & apply pre-selected model if chosen before session started
+    // Extract available models from either legacy `sessionRes.models` (agy, codex)
+    // or ACP `sessionRes.configOptions` (category === 'model', used by claude-agent-acp)
     const modelsObj = sessionRes.models as
       | { currentModelId?: string; availableModels?: ModelOption[] }
       | undefined;
-    if (modelsObj) {
-      if (Array.isArray(modelsObj.availableModels) && modelsObj.availableModels.length > 0) {
-        this.availableModels = modelsObj.availableModels.filter(
-          (m) => m && typeof m.modelId === 'string' && typeof m.name === 'string',
-        );
-      }
-      const agentModel =
+    const configOptions = Array.isArray(sessionRes.configOptions)
+      ? (sessionRes.configOptions as Array<Record<string, unknown>>)
+      : [];
+    const modelConfigOpt = configOptions.find(
+      (c) => c && (c.category === 'model' || c.id === 'model') && Array.isArray(c.options),
+    );
+
+    let extractedModels: ModelOption[] = [];
+    let agentModel: string | null = null;
+
+    if (modelsObj && Array.isArray(modelsObj.availableModels) && modelsObj.availableModels.length > 0) {
+      this.usesConfigOptionModel = false;
+      extractedModels = modelsObj.availableModels.filter(
+        (m) => m && typeof m.modelId === 'string' && typeof m.name === 'string',
+      );
+      agentModel =
         typeof modelsObj.currentModelId === 'string' && modelsObj.currentModelId.trim()
           ? modelsObj.currentModelId.trim()
           : null;
+    } else if (modelConfigOpt && Array.isArray(modelConfigOpt.options)) {
+      this.usesConfigOptionModel = true;
+      extractedModels = (modelConfigOpt.options as Array<Record<string, unknown>>)
+        .filter((o) => o && typeof o.value === 'string' && typeof o.name === 'string')
+        .map((o) => ({
+          modelId: String(o.value),
+          name: String(o.name),
+        }));
+      agentModel =
+        typeof modelConfigOpt.currentValue === 'string' && modelConfigOpt.currentValue.trim()
+          ? modelConfigOpt.currentValue.trim()
+          : null;
+    }
+
+    if (extractedModels.length > 0) {
+      this.availableModels = extractedModels;
       const isAvailable = (id: string | null): id is string =>
         Boolean(id && this.availableModels.some((m) => m.modelId === id));
 
@@ -771,10 +805,18 @@ export class AcpSessionManager extends EventEmitter {
 
       if (targetModel && targetModel !== agentModel) {
         try {
-          await this.sendRpcRequest('session/set_model', {
-            sessionId: sid,
-            modelId: targetModel,
-          });
+          if (this.usesConfigOptionModel) {
+            await this.sendRpcRequest('session/set_config_option', {
+              sessionId: sid,
+              configId: 'model',
+              value: targetModel,
+            });
+          } else {
+            await this.sendRpcRequest('session/set_model', {
+              sessionId: sid,
+              modelId: targetModel,
+            });
+          }
           this.model = targetModel;
         } catch {
           this.model = agentModel ?? targetModel;
@@ -1220,10 +1262,18 @@ export class AcpSessionManager extends EventEmitter {
     this.emitStatus();
     if (this.sessionId && this.proc && !this.proc.killed && this.proc.exitCode === null) {
       try {
-        await this.sendRpcRequest('session/set_model', {
-          sessionId: this.sessionId,
-          modelId,
-        });
+        if (this.usesConfigOptionModel) {
+          await this.sendRpcRequest('session/set_config_option', {
+            sessionId: this.sessionId,
+            configId: 'model',
+            value: modelId,
+          });
+        } else {
+          await this.sendRpcRequest('session/set_model', {
+            sessionId: this.sessionId,
+            modelId,
+          });
+        }
       } catch (err) {
         this.error = err instanceof Error ? err.message : String(err);
         this.emitStatus();
