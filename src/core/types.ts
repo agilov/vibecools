@@ -134,6 +134,31 @@ export interface UsageInfo {
 
 export type SessionStatus = 'idle' | 'starting' | 'running' | 'waiting_permission' | 'error';
 
+export type ProviderHealth = 'ready' | 'not_logged_in' | 'not_installed';
+
+export interface InstallOption {
+  id: string;
+  label: string;
+  command: string;
+}
+
+export interface ProviderStatus {
+  id: string;
+  name: string;
+  subtitle: string;
+  health: ProviderHealth;
+  installed: boolean;
+  loggedIn: boolean;
+  adapterInstalled?: boolean;
+  accountLabel?: string;
+  installCommand: string;
+  installOptions?: InstallOption[];
+  adapterInstallCommand?: string;
+  loginCommand: string;
+  docsUrl: string;
+  detail?: string;
+}
+
 export interface SessionSnapshot {
   providerId: string;
   providerLabel: string;

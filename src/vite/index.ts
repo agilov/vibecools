@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Plugin, ViteDevServer } from 'vite';
 import { VitePageMcpServer } from '../core/page-mcp-server.ts';
+import { detectProvidersStatus, pickDefaultProviderId } from '../core/providers.ts';
 import { createSessionToken, verifyLocalRequest } from '../core/security.ts';
 import { ThreadRegistry } from '../core/thread-registry.ts';
 import {
@@ -733,6 +734,43 @@ export default function toggleVibecools(ctx) {
               Boolean(body.cancelled),
             );
             sendJson(res, 200, { ok: handled });
+          } catch (err) {
+            sendJson(res, 400, {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Invalid request',
+            });
+          }
+          return;
+        }
+
+        if (req.method === 'GET' && route === '/providers') {
+          try {
+            const parsedUrl = new URL(req.url || '/', 'http://localhost');
+            const refresh = parsedUrl.searchParams.get('refresh') === '1';
+            const providers = await detectProvidersStatus(refresh);
+            const recommendedId = await pickDefaultProviderId();
+            const preferredProviderId = threadRegistry.getPreferredProviderId();
+            sendJson(res, 200, { ok: true, providers, recommendedId, preferredProviderId });
+          } catch (err) {
+            sendJson(res, 500, {
+              ok: false,
+              error: err instanceof Error ? err.message : 'Failed to detect providers',
+            });
+          }
+          return;
+        }
+
+        if (req.method === 'POST' && route === '/provider') {
+          try {
+            const body = await readJsonBody<{ threadId?: string; providerId?: string }>(req);
+            if (!body.providerId) {
+              sendJson(res, 400, { ok: false, error: 'Missing providerId' });
+              return;
+            }
+            const thread = threadRegistry.getThread(body.threadId);
+            thread.manager.setProvider(body.providerId);
+            threadRegistry.setPreferredProviderId(body.providerId);
+            sendJson(res, 200, { ok: true, providerId: body.providerId });
           } catch (err) {
             sendJson(res, 400, {
               ok: false,

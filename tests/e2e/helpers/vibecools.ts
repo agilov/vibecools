@@ -30,16 +30,16 @@ export async function openVibecoolsPanel(page: Page, path = '/'): Promise<PanelH
   await expect(shell).toBeAttached({ timeout: 15_000 });
 
   // Shell starts minimized in the Vite DevTools dock on a fresh session — open via global shortcut
-  if (!(await shell.isVisible())) {
-    const shortcut = await getToggleShortcut(page);
-    await expect(async () => {
-      if (!(await shell.isVisible())) {
-        await page.locator('body').click({ position: { x: 4, y: 4 }, force: true });
-        await page.keyboard.press(shortcut);
-      }
-      await expect(shell).toBeVisible({ timeout: 1_500 });
-    }).toPass({ timeout: 10_000 });
-  }
+  // (wrapped in toPass to seamlessly survive a cold-start Vite optimizeDeps reload)
+  await expect(async () => {
+    await expect(shell).toBeAttached({ timeout: 3_000 });
+    if (!(await shell.isVisible())) {
+      const shortcut = await getToggleShortcut(page);
+      await page.locator('body').click({ position: { x: 4, y: 4 }, force: true });
+      await page.keyboard.press(shortcut);
+    }
+    await expect(shell).toBeVisible({ timeout: 1_500 });
+  }).toPass({ timeout: 12_000 });
 
   const dragBar = page.locator('[data-vite-claude-picker="drag-bar"]');
   const iframeEl = page.locator('iframe[data-vite-claude-picker="iframe"]');

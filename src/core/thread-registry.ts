@@ -16,6 +16,7 @@ interface PersistedThreadEntry {
 interface PersistedStore {
   version: 1;
   lastActiveThreadId: string | null;
+  preferredProviderId?: string | null;
   cachedCommands: SlashCommandOption[];
   threads: PersistedThreadEntry[];
 }
@@ -56,6 +57,7 @@ export class ThreadRegistry extends EventEmitter {
   private readonly onThreadDisposed?: (threadId: string) => void;
   private threads = new Map<string, ThreadRecord>();
   private lastActiveThreadId: string | null = null;
+  private preferredProviderId: string | null = process.env.VIBECOOLS_TEST_AGENT ? 'mock' : null;
   private cachedCommands: SlashCommandOption[] = [];
   private saveTimer: NodeJS.Timeout | null = null;
 
@@ -82,6 +84,9 @@ export class ThreadRegistry extends EventEmitter {
       const parsed = JSON.parse(raw) as Partial<PersistedStore>;
       if (parsed.version !== 1 || !Array.isArray(parsed.threads)) return;
 
+      if (typeof parsed.preferredProviderId === 'string' && parsed.preferredProviderId.trim()) {
+        this.preferredProviderId = parsed.preferredProviderId.trim();
+      }
       if (Array.isArray(parsed.cachedCommands)) {
         this.cachedCommands = parsed.cachedCommands.filter(
           (c): c is SlashCommandOption => Boolean(c && typeof c.name === 'string'),
@@ -155,6 +160,7 @@ export class ThreadRegistry extends EventEmitter {
       const payload: PersistedStore = {
         version: 1,
         lastActiveThreadId: this.lastActiveThreadId,
+        preferredProviderId: this.preferredProviderId,
         cachedCommands: this.cachedCommands,
         threads: serializedThreads,
       };
@@ -176,9 +182,20 @@ export class ThreadRegistry extends EventEmitter {
     restore?: PersistedSessionState;
   }): ThreadRecord {
     const { id } = params;
+    const source =
+      !params.restore
+        ? (params.fromThreadId ? this.threads.get(params.fromThreadId) : undefined) ||
+          (this.lastActiveThreadId ? this.threads.get(this.lastActiveThreadId) : undefined)
+        : undefined;
+    const inheritedProviderId =
+      params.restore?.providerId ||
+      (source ? source.manager.getSnapshot().providerId : undefined) ||
+      this.preferredProviderId ||
+      undefined;
+
     const manager = new AcpSessionManager(
       this.cwd,
-      undefined,
+      inheritedProviderId,
       () => {
         const base = this.getBaseMcpUrl();
         if (!base) return null;
@@ -188,16 +205,11 @@ export class ThreadRegistry extends EventEmitter {
       params.restore,
     );
 
-    if (!params.restore) {
+    if (!params.restore && source) {
       // Inherit model & mode from the source thread so new chats feel consistent
-      const source =
-        (params.fromThreadId ? this.threads.get(params.fromThreadId) : undefined) ||
-        (this.lastActiveThreadId ? this.threads.get(this.lastActiveThreadId) : undefined);
-      if (source) {
-        const snap = source.manager.getSnapshot();
-        if (snap.model) void manager.setModel(snap.model);
-        if (snap.mode) void manager.setMode(snap.mode);
-      }
+      const snap = source.manager.getSnapshot();
+      if (snap.model) void manager.setModel(snap.model);
+      if (snap.mode) void manager.setMode(snap.mode);
     }
     if (this.cachedCommands.length > 0) {
       manager.seedAvailableCommands(this.cachedCommands);
@@ -342,6 +354,16 @@ export class ThreadRegistry extends EventEmitter {
     this.emit('threads_changed');
     this.scheduleSave();
     return { nextThreadId: this.getDefaultThread().id };
+  }
+
+  getPreferredProviderId(): string | null {
+    return this.preferredProviderId;
+  }
+
+  setPreferredProviderId(providerId: string): void {
+    if (!providerId.trim()) return;
+    this.preferredProviderId = providerId.trim();
+    this.scheduleSave();
   }
 
   listThreads(): ThreadSummary[] {

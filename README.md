@@ -136,3 +136,7 @@ src/
 ## License
 
 [MIT](./LICENSE) © 2026 Roman Agilov
+
+---
+
+*Vibecools is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Anthropic, OpenAI, or Google.*

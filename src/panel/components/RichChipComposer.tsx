@@ -30,6 +30,7 @@ import type {
   ModeOption,
   ModelOption,
   ProjectFileMention,
+  ProviderStatus,
   SlashCommandOption,
   UsageInfo,
   UserMessageSegment,
@@ -52,6 +53,7 @@ interface RichChipComposerProps {
   isMac: boolean;
   cwd: string;
   providerId: string;
+  providers?: ProviderStatus[];
   mode: string;
   availableModes: ModeOption[];
   model: string | null;
@@ -68,6 +70,7 @@ interface RichChipComposerProps {
   onTogglePick: () => void;
   onModeChange: (modeId: string) => void;
   onModelChange: (modelId: string) => void;
+  onProviderChange?: (providerId: string) => void;
   onWarmup?: () => void;
 }
 
@@ -79,11 +82,41 @@ const FALLBACK_COMMANDS: SlashCommandOption[] = [
   { name: 'goal', description: 'Run until the specified goal is finished.' },
 ];
 
-const PROVIDER_CATALOG = [
-  { id: 'agy', name: 'agy', subtitle: 'Antigravity ACP', enabled: true },
-  { id: 'claude', name: 'claude', subtitle: 'Coming soon', enabled: false },
-  { id: 'codex', name: 'codex', subtitle: 'Coming soon', enabled: false },
-] as const;
+const FALLBACK_PROVIDERS: ProviderStatus[] = [
+  {
+    id: 'claude',
+    name: 'Claude Code',
+    subtitle: 'claude-agent-acp',
+    health: 'ready',
+    installed: true,
+    loggedIn: true,
+    installCommand: 'curl -fsSL https://claude.ai/install.sh | bash',
+    loginCommand: 'claude auth login',
+    docsUrl: 'https://docs.anthropic.com/en/docs/claude-code',
+  },
+  {
+    id: 'codex',
+    name: 'Codex',
+    subtitle: 'codex-acp',
+    health: 'ready',
+    installed: true,
+    loggedIn: true,
+    installCommand: 'npm install -g @openai/codex',
+    loginCommand: 'codex login',
+    docsUrl: 'https://developers.openai.com/codex/cli',
+  },
+  {
+    id: 'agy',
+    name: 'Antigravity',
+    subtitle: 'agy acp',
+    health: 'ready',
+    installed: true,
+    loggedIn: true,
+    installCommand: 'npm install -g @google/antigravity',
+    loginCommand: 'agy',
+    docsUrl: 'https://antigravity.google',
+  },
+];
 
 const TEXT_EXTENSIONS = new Set([
   'txt', 'md', 'markdown', 'json', 'yaml', 'yml', 'toml', 'xml', 'csv', 'tsv',
@@ -329,6 +362,7 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       isMac,
       cwd,
       providerId,
+      providers,
       mode,
       availableModes,
       model,
@@ -342,6 +376,7 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       onTogglePick,
       onModeChange,
       onModelChange,
+      onProviderChange,
       onWarmup,
     },
     ref,
@@ -1928,19 +1963,32 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
 
                   {providerMenuOpen && (
                     <div className="dt-custom-popover dt-popover-left" data-dir="down" role="menu">
-                      {PROVIDER_CATALOG.map((p) => (
+                      {(providers && providers.length > 0 ? providers : FALLBACK_PROVIDERS).map((p) => (
                         <button
                           key={p.id}
                           type="button"
                           className="dt-menu-item"
-                          disabled={!p.enabled}
                           onClick={() => {
                             setProviderMenuOpen(false);
+                            onProviderChange?.(p.id);
                           }}
                         >
                           <div className="dt-menu-mode-col">
-                            <span className="dt-menu-label">{p.name}</span>
-                            <span className="dt-menu-desc">{p.subtitle}</span>
+                            <span className="dt-menu-label dt-prov-menu-label">
+                              <span
+                                className="dt-prov-dot"
+                                data-health={p.health}
+                                aria-hidden="true"
+                              />
+                              <span>{p.name}</span>
+                            </span>
+                            <span className="dt-menu-desc">
+                              {p.health === 'ready'
+                                ? p.accountLabel || p.subtitle
+                                : p.health === 'not_logged_in'
+                                  ? 'Sign in required'
+                                  : 'Not installed'}
+                            </span>
                           </div>
                           {p.id === providerId && <Check size={13} className="dt-menu-check" />}
                         </button>

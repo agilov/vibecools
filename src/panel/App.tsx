@@ -32,6 +32,7 @@ import {
   type PendingPermission,
   type PickerMessage,
   type PlanEntry,
+  type ProviderStatus,
   type ServerEvent,
   type SessionStatus,
   type SlashCommandOption,
@@ -43,6 +44,7 @@ import {
 import { apiFetch, apiUrl } from './api';
 import { ActivityGroup } from './components/ActivityGroup';
 import { MarkdownText } from './components/MarkdownText';
+import { ProviderOnboarding } from './components/ProviderOnboarding';
 import { PermissionCard } from './components/PermissionCard';
 import { PlanCard } from './components/PlanCard';
 import {
@@ -441,6 +443,11 @@ export function DevToolsChatApp() {
   const [editingTitle, setEditingTitle] = useState('');
 
   const [providerId, setProviderId] = useState('agy');
+  const [providers, setProviders] = useState<ProviderStatus[]>([]);
+  const [hasChosenHarness, setHasChosenHarness] = useState<boolean>(true);
+  const [setupFromPicker, setSetupFromPicker] = useState(false);
+  const [showOnboardingOverride, setShowOnboardingOverride] = useState(false);
+  const initialProvidersLoadedRef = useRef(false);
   const [cwd, setCwd] = useState('');
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
@@ -916,13 +923,119 @@ export function DevToolsChatApp() {
     });
   }, []);
 
+  const refreshProviders = useCallback(async (force = false) => {
+    try {
+      const res = await apiFetch(force ? '/providers?refresh=1' : '/providers');
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        providers?: ProviderStatus[];
+        recommendedId?: string;
+        preferredProviderId?: string | null;
+      };
+      if (Array.isArray(data.providers)) {
+        setProviders(data.providers);
+      }
+      if (!force && !initialProvidersLoadedRef.current) {
+        initialProvidersLoadedRef.current = true;
+        const preferred = data.preferredProviderId ?? null;
+        if (preferred) {
+          setHasChosenHarness(true);
+          if (preferred !== providerId && messages.length === 0) {
+            setProviderId(preferred);
+            void apiFetch('/provider', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                threadId: activeThreadIdRef.current || undefined,
+                providerId: preferred,
+              }),
+            });
+          }
+        } else if (messages.length === 0) {
+          // Very first launch: let user pick their harness on the big welcome chooser
+          setHasChosenHarness(false);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, [providerId, messages.length]);
+
+  useEffect(() => {
+    void refreshProviders(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const handleProviderChange = useCallback(async (nextProviderId: string, fromPicker = false) => {
+    setProviderId(nextProviderId);
+    setError(null);
+    const target = providers.find((p) => p.id === nextProviderId);
+    if (target && target.health === 'ready') {
+      setHasChosenHarness(true);
+      setSetupFromPicker(false);
+      setShowOnboardingOverride(false);
+    } else if (fromPicker) {
+      setHasChosenHarness(true);
+      setSetupFromPicker(true);
+    }
+    try {
+      await apiFetch('/provider', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          threadId: activeThreadIdRef.current || undefined,
+          providerId: nextProviderId,
+        }),
+      });
+    } catch {
+      // ignore
+    }
+  }, [providers]);
+
+  const activeProviderStatus = useMemo(
+    () => providers.find((p) => p.id === providerId) ?? null,
+    [providers, providerId],
+  );
+  const showFirstRunPicker = providers.length > 0 && !hasChosenHarness && messages.length === 0;
+  const needsProviderSetup =
+    providers.length > 0 &&
+    !showFirstRunPicker &&
+    (showOnboardingOverride ||
+      (activeProviderStatus !== null && activeProviderStatus.health !== 'ready'));
+  const needsProviderOnboarding = showFirstRunPicker || needsProviderSetup;
+
+  // Poll every 2s while setup card is visible so login/install is detected automatically
+  useEffect(() => {
+    if (!needsProviderSetup) return;
+    const timer = window.setInterval(() => {
+      void refreshProviders(true);
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [needsProviderSetup, refreshProviders]);
+
+  const handleCloseOnboarding = useCallback(() => {
+    setShowOnboardingOverride(false);
+    if (setupFromPicker) {
+      setSetupFromPicker(false);
+      setHasChosenHarness(false);
+      return;
+    }
+    const readyAlt = providers.find((p) => p.health === 'ready' && p.id !== providerId);
+    if (readyAlt && activeProviderStatus?.health !== 'ready') {
+      void handleProviderChange(readyAlt.id);
+    } else {
+      setHasChosenHarness(false);
+    }
+  }, [setupFromPicker, providers, providerId, activeProviderStatus, handleProviderChange]);
+
   const handleWarmup = useCallback(() => {
+    if (needsProviderOnboarding) return;
     void apiFetch('/warmup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ threadId: activeThreadIdRef.current || undefined }),
     }).catch(() => {});
-  }, []);
+  }, [needsProviderOnboarding]);
 
   const handleQueue = useCallback((segments: UserMessageSegment[]) => {
     setQueuedMessages((prev) => [
@@ -1227,6 +1340,18 @@ export function DevToolsChatApp() {
         {error && (
           <div className="dt-error-banner" role="alert">
             <span>{error}</span>
+            {/(auth|login|sign in|unauthoriz|ENOENT|not found|exited)/i.test(error) && (
+              <button
+                type="button"
+                className="dt-error-setup-btn"
+                onClick={() => {
+                  setShowOnboardingOverride(true);
+                  void refreshProviders(true);
+                }}
+              >
+                Setup
+              </button>
+            )}
             <button
               type="button"
               className="dt-icon-btn"
@@ -1244,6 +1369,18 @@ export function DevToolsChatApp() {
             onEditTool={handleEditTool}
             onFixToolError={handleFixToolError}
           />
+        ) : needsProviderOnboarding && (isEmptySession || showOnboardingOverride) ? (
+          <div className="dt-welcome-stage">
+            <div className="dt-welcome-inner">
+              <ProviderOnboarding
+                mode={showFirstRunPicker ? 'picker' : 'setup'}
+                providers={providers}
+                activeProviderId={providerId}
+                onSelectProvider={(id) => void handleProviderChange(id, showFirstRunPicker)}
+                onClose={handleCloseOnboarding}
+              />
+            </div>
+          </div>
         ) : isEmptySession ? (
           <div className="dt-welcome-stage">
             <div className="dt-welcome-inner">
@@ -1258,6 +1395,7 @@ export function DevToolsChatApp() {
                 isMac={IS_MAC}
                 cwd={cwd}
                 providerId={providerId}
+                providers={providers}
                 mode={mode}
                 availableModes={availableModes}
                 model={model}
@@ -1269,6 +1407,7 @@ export function DevToolsChatApp() {
                 onTogglePick={togglePicker}
                 onModeChange={handleModeChange}
                 onModelChange={handleModelChange}
+                onProviderChange={(id) => void handleProviderChange(id)}
                 onWarmup={handleWarmup}
               />
             </div>

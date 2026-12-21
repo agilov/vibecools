@@ -21,6 +21,7 @@ import type {
 } from './types.ts';
 
 export interface PersistedSessionState {
+  providerId?: string;
   sessionId: string | null;
   sessionTitle: string | null;
   model: string | null;
@@ -341,7 +342,7 @@ IMPORTANT RULES:
 
 export class AcpSessionManager extends EventEmitter {
   private readonly cwd: string;
-  private readonly provider: AcpProviderSpec;
+  private provider: AcpProviderSpec;
   private readonly getMcpServerUrl?: () => string | null;
 
   private proc: ChildProcessWithoutNullStreams | null = null;
@@ -378,7 +379,9 @@ export class AcpSessionManager extends EventEmitter {
   ) {
     super();
     this.cwd = cwd;
-    this.provider = getAcpProvider(providerId);
+    this.provider = getAcpProvider(providerId || restore?.providerId);
+    this.availableModels = [...this.provider.defaultModels];
+    this.model = process.env.AGENT_MODEL || this.provider.defaultModels[0]?.modelId || null;
     this.getMcpServerUrl = getMcpServerUrl;
     if (restore) {
       this.resumeSessionId = restore.sessionId;
@@ -395,9 +398,38 @@ export class AcpSessionManager extends EventEmitter {
     }
   }
 
+  /** Switch ACP provider (e.g. agy <-> claude) for this thread */
+  setProvider(providerId: string): void {
+    const next = getAcpProvider(providerId);
+    if (next.id === this.provider.id) return;
+    if (this.proc) {
+      this.shuttingDown = true;
+      try {
+        this.proc.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      this.proc = null;
+      this.shuttingDown = false;
+    }
+    this.provider = next;
+    this.sessionId = null;
+    this.resumeSessionId = null;
+    this.initPromise = null;
+    this.isRunning = false;
+    this.status = 'idle';
+    this.error = null;
+    this.availableModels = [...next.defaultModels];
+    this.model = next.defaultModels[0]?.modelId || null;
+    this.availableCommands = [];
+    this.pendingPermissions.clear();
+    this.emitEvent({ type: 'snapshot', data: this.getSnapshot() });
+  }
+
   /** Serializable state used by ThreadRegistry to persist the thread on disk */
   exportState(): PersistedSessionState {
     return {
+      providerId: this.provider.id,
       sessionId: this.sessionId ?? this.resumeSessionId,
       sessionTitle: this.sessionTitle,
       model: this.model,
@@ -645,13 +677,24 @@ export class AcpSessionManager extends EventEmitter {
     const mcpServers = mcpUrl
       ? [{ type: 'http', name: 'vite-page', url: mcpUrl, headers: [] }]
       : [];
-    const sessionMeta = {
-      antigravity: {
-        systemPrompt: {
-          append: DEVTOOLS_SYSTEM_PROMPT,
-        },
-      },
-    };
+    const sessionMeta =
+      this.provider.id === 'claude'
+        ? {
+            claudeCode: {
+              systemPrompt: {
+                append: DEVTOOLS_SYSTEM_PROMPT,
+              },
+            },
+          }
+        : this.provider.id === 'codex'
+          ? undefined
+          : {
+              antigravity: {
+                systemPrompt: {
+                  append: DEVTOOLS_SYSTEM_PROMPT,
+                },
+              },
+            };
 
     let sessionRes: Record<string, unknown> | null = null;
     let sid: string | null = null;
