@@ -5,6 +5,7 @@ import https from 'node:https';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import { createVibecoolsHttpHandler, resolvePackageRoot } from './core/http-handler.ts';
 import { VitePageMcpServer } from './core/page-mcp-server.ts';
 import { createSessionToken } from './core/security.ts';
@@ -309,13 +310,64 @@ export async function startStandaloneProxy(opts: {
     // 5. Reverse-proxy to upstream target server & inject Vibecools shell into HTML responses
     const acceptHeader = String(req.headers.accept || '');
     const mightBeHtml = req.method === 'GET' && acceptHeader.includes('text/html');
+    const localOrigin = `http://${req.headers.host || `localhost:${activePort}`}`;
     const proxyHeaders: http.OutgoingHttpHeaders = {
       ...req.headers,
       host: target.host,
     };
+    if (typeof req.headers.origin === 'string' && req.headers.origin === localOrigin) {
+      proxyHeaders.origin = target.origin;
+    }
+    if (typeof req.headers.referer === 'string' && req.headers.referer.startsWith(localOrigin)) {
+      proxyHeaders.referer = target.origin + req.headers.referer.slice(localOrigin.length);
+    }
     if (mightBeHtml) {
       proxyHeaders['accept-encoding'] = 'identity';
     }
+
+    const sanitizeResponseHeaders = (
+      rawHeaders: http.IncomingHttpHeaders,
+    ): http.OutgoingHttpHeaders => {
+      const headers: http.OutgoingHttpHeaders = { ...rawHeaders };
+      delete headers['content-security-policy'];
+      delete headers['content-security-policy-report-only'];
+      delete headers['x-frame-options'];
+      delete headers['strict-transport-security'];
+      delete headers['cross-origin-embedder-policy'];
+      delete headers['cross-origin-opener-policy'];
+
+      if (typeof headers.location === 'string') {
+        const loc = headers.location;
+        if (loc.startsWith(target.origin)) {
+          headers.location = localOrigin + loc.slice(target.origin.length);
+        } else {
+          // Also handle www <-> apex redirects on the same host
+          try {
+            const locUrl = new URL(loc);
+            const stripWww = (h: string) => h.replace(/^www\./i, '').toLowerCase();
+            if (stripWww(locUrl.hostname) === stripWww(target.hostname)) {
+              headers.location = localOrigin + locUrl.pathname + locUrl.search + locUrl.hash;
+            }
+          } catch {
+            // relative Location header — keep as-is
+          }
+        }
+      }
+
+      if (headers['set-cookie']) {
+        const cookies = Array.isArray(headers['set-cookie'])
+          ? headers['set-cookie']
+          : [String(headers['set-cookie'])];
+        headers['set-cookie'] = cookies.map((c) =>
+          c
+            .replace(/;\s*domain=[^;]+/gi, '')
+            .replace(/;\s*secure\b/gi, '')
+            .replace(/;\s*samesite=none/gi, '; SameSite=Lax'),
+        );
+      }
+
+      return headers;
+    };
 
     const transport = isHttps ? https : http;
     const proxyReq = transport.request(
@@ -334,20 +386,30 @@ export async function startStandaloneProxy(opts: {
           const chunks: Buffer[] = [];
           proxyRes.on('data', (chunk: Buffer) => chunks.push(chunk));
           proxyRes.on('end', () => {
-            let html = Buffer.concat(chunks).toString('utf8');
+            let buf: Buffer = Buffer.concat(chunks);
+            const enc = String(proxyRes.headers['content-encoding'] || '').toLowerCase();
+            try {
+              if (enc.includes('gzip')) buf = gunzipSync(buf);
+              else if (enc.includes('br')) buf = brotliDecompressSync(buf);
+              else if (enc.includes('deflate')) buf = inflateSync(buf);
+            } catch {
+              // fallback to raw buffer if decompression fails
+            }
+            let html = buf.toString('utf8');
             if (html.includes('</body>')) {
               html = html.replace('</body>', () => `${hostSnippet}\n</body>`);
             } else {
               html += `\n${hostSnippet}`;
             }
-            const headers: http.OutgoingHttpHeaders = { ...proxyRes.headers };
+            const headers = sanitizeResponseHeaders(proxyRes.headers);
             delete headers['content-length'];
             delete headers['content-encoding'];
             res.writeHead(proxyRes.statusCode || 200, headers);
             res.end(html);
           });
         } else {
-          res.writeHead(proxyRes.statusCode || 200, proxyRes.headers);
+          const headers = sanitizeResponseHeaders(proxyRes.headers);
+          res.writeHead(proxyRes.statusCode || 200, headers);
           proxyRes.pipe(res);
         }
       },

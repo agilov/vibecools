@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { gzipSync } from 'node:zlib';
 import { expect, test } from '@playwright/test';
 import { startStandaloneProxy } from '../../src/cli';
 
@@ -6,9 +7,26 @@ test.describe('Standalone CLI Proxy & Pre-built Panel', () => {
   test('proxies any non-Vite HTML server, injects shell, opens pre-built panel and loads .vibecools tools', async ({
     page,
   }) => {
-    const upstream = http.createServer((_req, res) => {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      res.end('<!doctype html><html><body><main><h1 id="upstream-h1">Non-Vite App</h1></main></body></html>');
+    const upstream = http.createServer((req, res) => {
+      if (req.url === '/old') {
+        const upAddr = upstream.address();
+        const upPort = upAddr && typeof upAddr === 'object' ? upAddr.port : 0;
+        res.writeHead(302, {
+          Location: `http://127.0.0.1:${upPort}/`,
+          'Set-Cookie': 'sid=abc123; Domain=example.com; Secure; SameSite=None; Path=/',
+        });
+        res.end();
+        return;
+      }
+      const html =
+        '<!doctype html><html><body><main><h1 id="upstream-h1">Non-Vite App</h1></main></body></html>';
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Content-Encoding': 'gzip',
+        'Content-Security-Policy': "default-src 'none'; script-src 'none'; frame-ancestors 'none'",
+        'X-Frame-Options': 'DENY',
+      });
+      res.end(gzipSync(Buffer.from(html)));
     });
     await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
     const upAddr = upstream.address();
@@ -23,7 +41,9 @@ test.describe('Standalone CLI Proxy & Pre-built Panel', () => {
     const proxyPort = proxyAddr && typeof proxyAddr === 'object' ? proxyAddr.port : 0;
 
     try {
-      await page.goto(`http://127.0.0.1:${proxyPort}/`);
+      // Follow a 302 redirect + strict CSP + gzipped HTML response and stay inside the proxy!
+      await page.goto(`http://127.0.0.1:${proxyPort}/old`);
+      expect(page.url()).toBe(`http://127.0.0.1:${proxyPort}/`);
       await expect(page.locator('#upstream-h1')).toHaveText('Non-Vite App');
 
       const launcher = page.locator('[data-vite-claude-picker="standalone-launcher"]');
