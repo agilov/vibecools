@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { execSync } from 'node:child_process';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { openVibecoolsPanel } from './helpers/vibecools';
 
@@ -80,27 +80,31 @@ test.describe('Security & Transport Hardening', () => {
   });
 
   test('production bundle contains zero vibecools code or session tokens', async ({}, testInfo) => {
-    // Only need to verify the static dist/ build once (on chromium project)
+    // Only need to verify the static app production build once (on chromium project)
     test.skip(testInfo.project.name !== 'chromium', 'Build output is browser-independent');
 
-    execSync('pnpm build', { cwd: process.cwd(), stdio: 'pipe' });
-    const distDir = path.resolve(process.cwd(), 'dist');
-    const files: string[] = [];
-    const walk = (dir: string) => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) walk(full);
-        else files.push(full);
-      }
-    };
-    walk(distDir);
-    expect(files.length).toBeGreaterThan(0);
+    const distDir = path.resolve(process.cwd(), 'dist-prod-test');
+    try {
+      execSync('npx vite build --outDir dist-prod-test', { cwd: process.cwd(), stdio: 'pipe' });
+      const files: string[] = [];
+      const walk = (dir: string) => {
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else files.push(full);
+        }
+      };
+      walk(distDir);
+      expect(files.length).toBeGreaterThan(0);
 
-    for (const file of files) {
-      const content = readFileSync(file, 'utf8');
-      expect(content).not.toContain('__VIBECOOLS_TOKEN__');
-      expect(content).not.toContain('/__vibecools/api');
-      expect(content).not.toContain('data-vite-claude-picker');
+      for (const file of files) {
+        const content = readFileSync(file, 'utf8');
+        expect(content).not.toContain('__VIBECOOLS_TOKEN__');
+        expect(content).not.toContain('/__vibecools/api');
+        expect(content).not.toContain('data-vite-claude-picker');
+      }
+    } finally {
+      rmSync(distDir, { recursive: true, force: true });
     }
   });
 });

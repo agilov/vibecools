@@ -63,7 +63,7 @@ test.describe('Cross-Browser Layout Invariants & vibecools.dev Landing', () => {
     });
 
     await page.goto('http://vibecools-site.local/', { waitUntil: 'domcontentloaded' });
-    await expect(page.locator('h1')).toContainText('Dev tools');
+    await expect(page.locator('h1')).toContainText('Vite DevTools');
 
     // Toggle Tools / Chat preview tabs
     const chatTab = page.locator('.preview-tab[data-tab="chat"]');
