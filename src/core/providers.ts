@@ -39,15 +39,14 @@ const AGY_DEFAULT_MODELS: ModelOption[] = [
 ];
 
 const CLAUDE_DEFAULT_MODELS: ModelOption[] = [
-  { modelId: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
-  { modelId: 'claude-opus-4-6', name: 'Claude Opus 4.6' },
-  { modelId: 'claude-haiku-4-5', name: 'Claude Haiku 4.5' },
+  { modelId: 'default', name: 'Claude (Default)' },
+  { modelId: 'opus', name: 'Claude Opus' },
+  { modelId: 'sonnet', name: 'Claude Sonnet' },
+  { modelId: 'haiku', name: 'Claude Haiku' },
 ];
 
 const CODEX_DEFAULT_MODELS: ModelOption[] = [
-  { modelId: 'gpt-5.3-codex', name: 'GPT-5.3 Codex' },
-  { modelId: 'gpt-5.2-codex', name: 'GPT-5.2 Codex' },
-  { modelId: 'o4-mini', name: 'o4-mini' },
+  { modelId: 'default', name: 'Codex (Default)' },
 ];
 
 function isExecutable(filePath: string): boolean {

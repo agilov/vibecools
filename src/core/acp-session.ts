@@ -398,20 +398,20 @@ export class AcpSessionManager extends EventEmitter {
     }
   }
 
-  /** Switch ACP provider (e.g. agy <-> claude) for this thread */
+  /** Switch ACP provider (e.g. agy <-> claude <-> codex) for this thread */
   setProvider(providerId: string): void {
     const next = getAcpProvider(providerId);
     if (next.id === this.provider.id) return;
-    if (this.proc) {
-      this.shuttingDown = true;
+    const oldProc = this.proc;
+    this.proc = null;
+    if (oldProc) {
       try {
-        this.proc.kill('SIGTERM');
+        oldProc.kill('SIGTERM');
       } catch {
         // ignore
       }
-      this.proc = null;
-      this.shuttingDown = false;
     }
+    this.rejectAllPending(new Error('Provider switched'));
     this.provider = next;
     this.sessionId = null;
     this.resumeSessionId = null;
@@ -419,6 +419,8 @@ export class AcpSessionManager extends EventEmitter {
     this.isRunning = false;
     this.status = 'idle';
     this.error = null;
+    this.stdoutBuffer = '';
+    this.stderrBuffer = '';
     this.availableModels = [...next.defaultModels];
     this.model = next.defaultModels[0]?.modelId || null;
     this.availableCommands = [];
@@ -606,6 +608,7 @@ export class AcpSessionManager extends EventEmitter {
 
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
+      if (this.proc !== child) return;
       this.stdoutBuffer += chunk;
       let newlineIdx = this.stdoutBuffer.indexOf('\n');
       while (newlineIdx !== -1) {
@@ -620,10 +623,12 @@ export class AcpSessionManager extends EventEmitter {
 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
+      if (this.proc !== child) return;
       this.stderrBuffer = (this.stderrBuffer + chunk).slice(-4000);
     });
 
     child.on('error', (err) => {
+      if (this.proc !== child) return;
       this.rejectAllPending(new Error(`Failed to start ${this.provider.command}: ${err.message}`));
       this.proc = null;
       this.isRunning = false;
@@ -634,9 +639,8 @@ export class AcpSessionManager extends EventEmitter {
     });
 
     child.on('exit', (code, signal) => {
-      if (this.proc === child) {
-        this.proc = null;
-      }
+      if (this.proc !== child) return;
+      this.proc = null;
       this.rejectAllPending(new Error(`${this.provider.id} ACP exited (${code ?? signal})`));
       this.pendingPermissions.clear();
       if (this.shuttingDown) return;

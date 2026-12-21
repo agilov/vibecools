@@ -1037,6 +1037,12 @@ export function DevToolsChatApp() {
     }).catch(() => {});
   }, [needsProviderOnboarding]);
 
+  // Eagerly warm up the active ready harness so real ACP models & slash commands load immediately
+  useEffect(() => {
+    if (needsProviderOnboarding || activeProviderStatus?.health !== 'ready') return;
+    handleWarmup();
+  }, [providerId, activeProviderStatus?.health, needsProviderOnboarding, handleWarmup]);
+
   const handleQueue = useCallback((segments: UserMessageSegment[]) => {
     setQueuedMessages((prev) => [
       ...prev,
