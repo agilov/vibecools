@@ -10,36 +10,6 @@ interface ProviderOnboardingProps {
   onClose?: () => void;
 }
 
-/**
- * Minimal, trademark-safe monochrome geometric glyphs for each harness.
- */
-function HarnessGlyph({ id }: { id: string }) {
-  if (id === 'claude') {
-    // 6-ray geometric asterisk / spark
-    return (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
-        <path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9" />
-      </svg>
-    );
-  }
-  if (id === 'codex') {
-    // Minimal terminal prompt chevron + bar
-    return (
-      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-        <rect x="3" y="4" width="18" height="16" rx="4" />
-        <path d="M8 9.5l3 2.5-3 2.5M13 14.5h3.5" />
-      </svg>
-    );
-  }
-  // Antigravity: geometric prism / facet
-  return (
-    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <polygon points="12 2.5 20 8.5 17 20.5 7 20.5 4 8.5" />
-      <path d="M12 2.5v18M4 8.5h16" opacity="0.45" />
-    </svg>
-  );
-}
-
 const HARNESS_TAGLINES: Record<string, string> = {
   claude: 'Anthropic CLI agent via ACP',
   codex: 'OpenAI Codex CLI via ACP',
@@ -106,9 +76,6 @@ export function ProviderOnboarding({
               data-health={p.health}
               onClick={() => onSelectProvider(p.id)}
             >
-              <span className="dt-picker-glyph">
-                <HarnessGlyph id={p.id} />
-              </span>
               <span className="dt-picker-body">
                 <span className="dt-picker-row">
                   <span className="dt-picker-name">{p.name}</span>
