@@ -185,6 +185,8 @@ export interface SessionSnapshot {
   pendingPermissions: PendingPermission[];
 }
 
+export type VibecoolSlot = 'none' | 'dock' | 'above-composer' | 'plus-menu';
+
 export interface VibecoolMeta {
   id: string;
   fileName: string;

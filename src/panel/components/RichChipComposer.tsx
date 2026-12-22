@@ -26,6 +26,7 @@ import {
   SlashSquare,
   Sparkles,
   Square,
+  Wrench,
 } from 'lucide-react';
 import type {
   EffortOption,
@@ -40,6 +41,11 @@ import type {
   UserMessageSegment,
 } from '../../core/types';
 import { apiFetch } from '../api';
+import {
+  VibecoolRenderer,
+  createToolContext,
+  type LoadedVibecool,
+} from './ToolsPanel';
 
 export interface RichChipComposerHandle {
   insertElementsAtCursor: (contexts: ElementContext[]) => void;
@@ -83,6 +89,16 @@ interface RichChipComposerProps {
   onEffortChange?: (effortId: string) => void;
   onProviderChange?: (providerId: string) => void;
   onWarmup?: () => void;
+  toolsOpen?: boolean;
+  toolsCount?: number;
+  hasNewTool?: boolean;
+  newToolToast?: { toolId: string; title: string; description?: string } | null;
+  dockSlotTools?: LoadedVibecool[];
+  aboveComposerTools?: LoadedVibecool[];
+  plusMenuTools?: LoadedVibecool[];
+  onOpenTools?: (toolId?: string) => void;
+  onPauseNewToolToast?: (paused: boolean) => void;
+  onFixToolError?: (meta: LoadedVibecool['meta'], errorText: string) => void;
 }
 
 const MAX_FILE_BYTES = 15 * 1024 * 1024;
@@ -404,6 +420,16 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       onEffortChange,
       onProviderChange,
       onWarmup,
+      toolsOpen = false,
+      toolsCount = 0,
+      hasNewTool = false,
+      newToolToast = null,
+      dockSlotTools = [],
+      aboveComposerTools = [],
+      plusMenuTools = [],
+      onOpenTools,
+      onPauseNewToolToast,
+      onFixToolError,
     },
     ref,
   ) {
@@ -455,7 +481,9 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
     const slashItemRefs = useRef<Array<HTMLButtonElement | null>>([]);
     const composerCardRef = useRef<HTMLDivElement | null>(null);
     const [menuOpen, setMenuOpen] = useState(false);
-    const [menuView, setMenuView] = useState<'main' | 'commands' | 'modes'>('main');
+    const [menuView, setMenuView] = useState<'main' | 'commands' | 'modes' | `tool:${string}`>('main');
+    const [openDockToolId, setOpenDockToolId] = useState<string | null>(null);
+    const dockChipsRef = useRef<HTMLDivElement | null>(null);
     const [modelMenuOpen, setModelMenuOpen] = useState(false);
     const [showLegacyModels, setShowLegacyModels] = useState(false);
     const [expandedGroupBase, setExpandedGroupBase] = useState<string | null>(null);
@@ -1427,6 +1455,27 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
       }
     }, []);
 
+    useEffect(() => {
+      if (!openDockToolId) return;
+      const onDown = (e: MouseEvent) => {
+        if (dockChipsRef.current && !dockChipsRef.current.contains(e.target as Node)) {
+          setOpenDockToolId(null);
+        }
+      };
+      const onKey = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          setOpenDockToolId(null);
+        }
+      };
+      document.addEventListener('mousedown', onDown);
+      document.addEventListener('keydown', onKey, true);
+      return () => {
+        document.removeEventListener('mousedown', onDown);
+        document.removeEventListener('keydown', onKey, true);
+      };
+    }, [openDockToolId]);
+
     const handleContainerDrop = useCallback(
       (e: React.DragEvent<HTMLDivElement>) => {
         setIsDraggingFile(false);
@@ -1620,8 +1669,74 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
                   <span className="dt-menu-value">{activeModeLabel}</span>
                   <ChevronRight size={13} className="dt-menu-chevron" />
                 </button>
+
+                {plusMenuTools.length > 0 && (
+                  <>
+                    <div className="dt-menu-divider" />
+                    {plusMenuTools.map((tool) => {
+                      if (!tool.definition) return null;
+                      const label = tool.definition.slotLabel || tool.definition.title;
+                      const hasDirectAction = typeof tool.definition.onMenuAction === 'function';
+                      return (
+                        <button
+                          key={tool.meta.id}
+                          type="button"
+                          className="dt-menu-item"
+                          role="menuitem"
+                          data-plus-tool={tool.meta.id}
+                          title={tool.definition.description || tool.definition.title}
+                          onClick={() => {
+                            if (hasDirectAction && tool.definition?.onMenuAction) {
+                              setMenuOpen(false);
+                              setMenuView('main');
+                              const baseCtx = createToolContext(tool.meta, false);
+                              void Promise.resolve(
+                                tool.definition.onMenuAction({
+                                  ...baseCtx,
+                                  insertText: insertTextAtCursor,
+                                  insertAttachment: insertAttachmentAtCursor,
+                                }),
+                              ).catch(() => {});
+                            } else {
+                              setMenuView(`tool:${tool.meta.id}`);
+                            }
+                          }}
+                        >
+                          <Wrench size={13} className="dt-menu-icon" />
+                          <span className="dt-menu-label">{label}</span>
+                          {!hasDirectAction && <ChevronRight size={13} className="dt-menu-chevron" />}
+                        </button>
+                      );
+                    })}
+                  </>
+                )}
               </>
             )}
+
+            {menuView.startsWith('tool:') && (() => {
+              const tid = menuView.slice('tool:'.length);
+              const tool = plusMenuTools.find((t) => t.meta.id === tid);
+              if (!tool || !tool.definition) return null;
+              return (
+                <>
+                  <button
+                    type="button"
+                    className="dt-menu-back"
+                    onClick={() => setMenuView('main')}
+                  >
+                    <ChevronLeft size={13} />
+                    <span>{tool.definition.title}</span>
+                  </button>
+                  <div className="dt-menu-tool-body">
+                    <VibecoolRenderer
+                      meta={tool.meta}
+                      definition={tool.definition}
+                      onFixToolError={onFixToolError}
+                    />
+                  </div>
+                </>
+              );
+            })()}
 
             {menuView === 'commands' && (
               <>
@@ -1992,6 +2107,106 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
           </div>
         )}
 
+        {isWelcome && onOpenTools && (
+          <div className="dt-welcome-tools-row">
+            <div className="dt-tools-strip" ref={dockChipsRef}>
+              <div className="dt-tools-trigger-wrap">
+                {newToolToast && !toolsOpen && (
+                  <button
+                    type="button"
+                    className="dt-new-tool-chip"
+                    data-testid="new-tool-toast"
+                    onMouseEnter={() => onPauseNewToolToast?.(true)}
+                    onMouseLeave={() => onPauseNewToolToast?.(false)}
+                    onClick={() => onOpenTools(newToolToast.toolId)}
+                    title={newToolToast.description || newToolToast.title}
+                  >
+                    <span className="dt-new-tool-chip-dot" aria-hidden="true" />
+                    <span className="dt-new-tool-chip-name">{newToolToast.title}</span>
+                    <span className="dt-new-tool-chip-tag">New →</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="dt-tools-btn"
+                  data-testid="tools-btn"
+                  data-open={toolsOpen}
+                  data-new-tool-pulse={Boolean(newToolToast && !toolsOpen)}
+                  aria-expanded={toolsOpen}
+                  aria-label="Tools"
+                  title="Open Vibecools tools"
+                  onClick={() => onOpenTools(newToolToast?.toolId)}
+                >
+                  <Wrench size={12} />
+                  <span>Tools</span>
+                  {toolsCount > 0 && <span className="dt-tools-count">{toolsCount}</span>}
+                  {hasNewTool && !toolsOpen && <span className="dt-tools-dot" aria-hidden="true" />}
+                </button>
+              </div>
+
+              {dockSlotTools.map((tool) => {
+                if (!tool.definition) return null;
+                const isOpen = openDockToolId === tool.meta.id;
+                const label = tool.definition.slotLabel || tool.definition.title;
+                return (
+                  <div key={tool.meta.id} className="dt-dock-chip-wrap">
+                    <button
+                      type="button"
+                      className="dt-dock-chip"
+                      data-tool-slot-chip={tool.meta.id}
+                      data-open={isOpen}
+                      aria-expanded={isOpen}
+                      title={tool.definition.description || tool.definition.title}
+                      onClick={() => setOpenDockToolId((cur) => (cur === tool.meta.id ? null : tool.meta.id))}
+                    >
+                      <span className="dt-dock-chip-label">{label}</span>
+                      <ChevronDown size={11} className="dt-dock-chip-caret" />
+                    </button>
+                    {isOpen && (
+                      <div
+                        className="dt-custom-popover dt-dock-chip-popover dt-popover-left"
+                        data-dir="down"
+                        role="menu"
+                      >
+                        <div className="dt-dock-chip-popover-head">{tool.definition.title}</div>
+                        <div className="dt-dock-chip-popover-body">
+                          <VibecoolRenderer
+                            meta={tool.meta}
+                            definition={tool.definition}
+                            onFixToolError={onFixToolError}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {aboveComposerTools.length > 0 && (
+          <div className="dt-above-composer-bar" data-testid="above-composer-slot">
+            {aboveComposerTools.map((tool) =>
+              tool.definition ? (
+                <div
+                  key={tool.meta.id}
+                  className="dt-above-composer-item"
+                  data-above-tool={tool.meta.id}
+                  title={tool.definition.title}
+                >
+                  <VibecoolRenderer
+                    meta={tool.meta}
+                    definition={tool.definition}
+                    compactMode
+                    onFixToolError={onFixToolError}
+                  />
+                </div>
+              ) : null,
+            )}
+          </div>
+        )}
+
         <div
           ref={composerCardRef}
           className={isWelcome ? 'dt-composer dt-composer-welcome' : 'dt-composer'}
@@ -2064,17 +2279,83 @@ export const RichChipComposer = forwardRef<RichChipComposerHandle, RichChipCompo
                     </div>
                   )}
                 </div>
-
-                <span className="dt-footer-item" title={cwd || 'Workspace root'}>
-                  <Folder size={12} />
-                  <span className="dt-footer-folder">{getFolderName(cwd)}</span>
-                </span>
               </>
             ) : (
-              <span className="dt-footer-item" title={cwd || 'Workspace root'}>
-                <Folder size={12} />
-                <span className="dt-footer-folder">{getFolderName(cwd)}</span>
-              </span>
+              onOpenTools && (
+                <div className="dt-tools-strip" ref={dockChipsRef}>
+                  <div className="dt-tools-trigger-wrap">
+                    {newToolToast && !toolsOpen && (
+                      <button
+                        type="button"
+                        className="dt-new-tool-chip"
+                        data-testid="new-tool-toast"
+                        onMouseEnter={() => onPauseNewToolToast?.(true)}
+                        onMouseLeave={() => onPauseNewToolToast?.(false)}
+                        onClick={() => onOpenTools(newToolToast.toolId)}
+                        title={newToolToast.description || newToolToast.title}
+                      >
+                        <span className="dt-new-tool-chip-dot" aria-hidden="true" />
+                        <span className="dt-new-tool-chip-name">{newToolToast.title}</span>
+                        <span className="dt-new-tool-chip-tag">New →</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="dt-tools-btn"
+                      data-testid="tools-btn"
+                      data-open={toolsOpen}
+                      data-new-tool-pulse={Boolean(newToolToast && !toolsOpen)}
+                      aria-expanded={toolsOpen}
+                      aria-label="Tools"
+                      title="Open Vibecools tools"
+                      onClick={() => onOpenTools(newToolToast?.toolId)}
+                    >
+                      <Wrench size={12} />
+                      <span>Tools</span>
+                      {toolsCount > 0 && <span className="dt-tools-count">{toolsCount}</span>}
+                      {hasNewTool && !toolsOpen && <span className="dt-tools-dot" aria-hidden="true" />}
+                    </button>
+                  </div>
+
+                  {dockSlotTools.map((tool) => {
+                    if (!tool.definition) return null;
+                    const isOpen = openDockToolId === tool.meta.id;
+                    const label = tool.definition.slotLabel || tool.definition.title;
+                    return (
+                      <div key={tool.meta.id} className="dt-dock-chip-wrap">
+                        <button
+                          type="button"
+                          className="dt-dock-chip"
+                          data-tool-slot-chip={tool.meta.id}
+                          data-open={isOpen}
+                          aria-expanded={isOpen}
+                          title={tool.definition.description || tool.definition.title}
+                          onClick={() => setOpenDockToolId((cur) => (cur === tool.meta.id ? null : tool.meta.id))}
+                        >
+                          <span className="dt-dock-chip-label">{label}</span>
+                          <ChevronDown size={11} className="dt-dock-chip-caret" />
+                        </button>
+                        {isOpen && (
+                          <div
+                            className="dt-custom-popover dt-dock-chip-popover dt-popover-left"
+                            data-dir="up"
+                            role="menu"
+                          >
+                            <div className="dt-dock-chip-popover-head">{tool.definition.title}</div>
+                            <div className="dt-dock-chip-popover-body">
+                              <VibecoolRenderer
+                                meta={tool.meta}
+                                definition={tool.definition}
+                                onFixToolError={onFixToolError}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )
             )}
           </div>
 

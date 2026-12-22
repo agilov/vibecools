@@ -133,24 +133,28 @@ test.describe('Floating Shell, Folding & Shortcuts', () => {
       .toBe(0);
   });
 
-  test('tools header toggle swaps wrench and chat icons', async ({ page }) => {
-    await openVibecoolsPanel(page);
-    const toolsBtn = page.locator('[data-vite-claude-picker="tools-btn"]');
+  test('tools popover opens from composer bar and closes via close button or Escape without folding shell', async ({
+    page,
+  }) => {
+    const { shell, frame } = await openVibecoolsPanel(page);
+    const toolsBtn = frame.getByTestId('tools-btn');
+    const toolsSheet = frame.locator('.vc-popover-sheet');
 
-    await expect(toolsBtn).toHaveAttribute('data-active', 'false');
-    const wrenchHtml = await toolsBtn.locator('.vv-tools-svg').innerHTML();
-
+    await expect(toolsBtn).toBeVisible();
     await toolsBtn.click();
-    await expect(toolsBtn).toHaveAttribute('data-active', 'true');
-    await expect(toolsBtn).toHaveAttribute('data-view', 'tools');
-    await expect(toolsBtn).toHaveAttribute('aria-label', 'Chat');
-    const chatHtml = await toolsBtn.locator('.vv-tools-svg').innerHTML();
-    expect(chatHtml).not.toBe(wrenchHtml);
+    await expect(toolsSheet).toBeVisible();
 
+    // Pressing Escape closes the Tools popover WITHOUT folding the outer shell
+    await toolsSheet.click({ position: { x: 10, y: 10 } });
+    await page.keyboard.press('Escape');
+    await expect(toolsSheet).toBeHidden();
+    await expect(shell).toHaveAttribute('data-folded', 'false');
+
+    // Re-open and close via × button
     await toolsBtn.click();
-    await expect(toolsBtn).toHaveAttribute('data-active', 'false');
-    await expect(toolsBtn).toHaveAttribute('data-view', 'chat');
-    await expect(toolsBtn).toHaveAttribute('aria-label', 'Tools');
+    await expect(toolsSheet).toBeVisible();
+    await frame.locator('.vc-close-btn').click();
+    await expect(toolsSheet).toBeHidden();
   });
 
   test('+ menu attaches page screenshot and area screenshot with auto-fold', async ({ page }) => {

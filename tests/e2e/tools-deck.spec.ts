@@ -208,21 +208,60 @@ export default defineTool({
       'utf8',
     );
 
-    // Header tooltip appears on host shell with tool title + description & glowing Tools icon
-    const toast = page.locator('[data-vite-claude-picker="new-tool-toast"]');
+    // New-tool chip appears right above the Tools button with glowing pulse
+    const toast = frame.getByTestId('new-tool-toast');
     await expect(toast).toBeVisible({ timeout: 10_000 });
     await expect(toast).toContainText('Fresh Toast Tool');
-    await expect(toast).toContainText('Verifies live header toast');
-    await expect(page.locator('[data-vite-claude-picker="tools-btn"]')).toHaveAttribute(
-      'data-new-tool-pulse',
-      'true',
-    );
+    await expect(frame.getByTestId('tools-btn')).toHaveAttribute('data-new-tool-pulse', 'true');
 
-    // Clicking the tooltip jumps straight to the Tools view and highlights the new tool
+    // Clicking the chip opens the Tools popover and highlights the new tool
     await toast.click();
     await expect(toast).toBeHidden();
     const freshTile = frame.locator('.vc-compact-tile', { hasText: 'Fresh Toast Tool' });
     await expect(freshTile).toBeVisible();
     await expect(freshTile).toHaveAttribute('data-just-created', 'true');
+  });
+
+  test('pins a tool into dock popover chip, above-composer bar, and + menu slots', async ({
+    page,
+  }) => {
+    const { frame } = await openVibecoolsPanel(page);
+    await toggleToolsView(page, 'tools');
+
+    const themeTile = frame.locator('.vc-compact-tile', { hasText: 'Page Theme' });
+    await expect(themeTile).toBeVisible();
+
+    // 1. Pin to Quick chip (dock)
+    await themeTile.locator('.vc-pin-btn').click();
+    await frame.getByRole('menuitemradio', { name: /Quick chip/i }).click();
+    await toggleToolsView(page, 'chat');
+
+    const dockChip = frame.locator('[data-tool-slot-chip]', { hasText: 'Page Theme' });
+    await expect(dockChip).toBeVisible();
+    await dockChip.click();
+    await expect(frame.locator('.dt-dock-chip-popover')).toBeVisible();
+    await expect(frame.locator('.dt-dock-chip-popover').getByRole('button', { name: 'Dark' })).toBeVisible();
+
+    // 2. Move pin to Bar above input (above-composer)
+    await toggleToolsView(page, 'tools');
+    await themeTile.locator('.vc-pin-btn').click();
+    await frame.getByRole('menuitemradio', { name: /Bar above input/i }).click();
+    await toggleToolsView(page, 'chat');
+    await expect(frame.getByTestId('above-composer-slot')).toBeVisible();
+    await expect(frame.getByTestId('above-composer-slot').getByRole('button', { name: 'Dark' })).toBeVisible();
+
+    // 3. Move pin to Inside + menu (plus-menu)
+    await toggleToolsView(page, 'tools');
+    await themeTile.locator('.vc-pin-btn').click();
+    await frame.getByRole('menuitemradio', { name: /Inside \+ menu/i }).click();
+    await toggleToolsView(page, 'chat');
+    await frame.locator('.dt-plus-btn').click();
+    await expect(frame.getByRole('menuitem', { name: 'Page Theme' })).toBeVisible();
+
+    // Clean up pin back to Tools panel only
+    await frame.locator('.dt-plus-btn').click();
+    await toggleToolsView(page, 'tools');
+    await themeTile.locator('.vc-pin-btn').click();
+    await frame.getByRole('menuitemradio', { name: /Tools panel only/i }).click();
   });
 });

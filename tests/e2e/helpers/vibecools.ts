@@ -90,23 +90,36 @@ export async function sendChatMessage(frame: FrameLocator, text: string): Promis
 }
 
 /**
- * Switches between Chat and Tools views using the header toggle button on the host drag bar.
+ * Opens or closes the Tools popover overlay inside the panel iframe.
  */
 export async function toggleToolsView(page: Page, expectedView?: 'tools' | 'chat'): Promise<void> {
-  const btn = page.locator('[data-vite-claude-picker="tools-btn"]');
-  await expect(btn).toBeVisible();
   const frame = page.frameLocator('iframe[data-vite-claude-picker="iframe"]');
-  const target = expectedView === 'tools' ? frame.locator('.vc-panel') : expectedView === 'chat' ? frame.locator('.dt-composer-editor') : null;
+  const toolsBtn = frame.getByTestId('tools-btn');
+  const closeBtn = frame.locator('.vc-close-btn');
+  const panel = frame.locator('.vc-panel');
 
-  if (!target) {
-    await btn.click();
+  if (!expectedView) {
+    if (await panel.isVisible()) {
+      await closeBtn.click();
+    } else {
+      await toolsBtn.click();
+    }
     return;
   }
 
-  await expect(async () => {
-    if (!(await target.isVisible())) {
-      await btn.click();
-    }
-    await expect(target).toBeVisible({ timeout: 1_500 });
-  }).toPass({ timeout: 8_000 });
+  if (expectedView === 'tools') {
+    await expect(async () => {
+      if (!(await panel.isVisible())) {
+        await toolsBtn.click();
+      }
+      await expect(panel).toBeVisible({ timeout: 1_500 });
+    }).toPass({ timeout: 8_000 });
+  } else {
+    await expect(async () => {
+      if (await panel.isVisible()) {
+        await closeBtn.click();
+      }
+      await expect(panel).toBeHidden({ timeout: 1_500 });
+    }).toPass({ timeout: 8_000 });
+  }
 }

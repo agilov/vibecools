@@ -1,4 +1,6 @@
 import type { ReactNode } from 'react';
+import type { FileAttachment, VibecoolSlot } from '../core/types';
+export type { VibecoolSlot };
 export { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 export interface VibecoolPageApi {
@@ -82,11 +84,22 @@ export interface VibecoolContext {
   ui: VibecoolUiKit;
 }
 
+export interface VibecoolMenuActionContext extends VibecoolContext {
+  insertText: (text: string) => void;
+  insertAttachment: (attachment: FileAttachment) => void;
+}
+
 export interface VibecoolDefinition {
   id: string;
   title: string;
   description?: string;
   category?: string;
+  /** Default chat slot where this tool should appear (user can override via Pin in Tools) */
+  slot?: Exclude<VibecoolSlot, 'none'>;
+  /** Optional short label used for compact slot chips & + menu items */
+  slotLabel?: string;
+  /** Optional direct action when invoked from the composer `+` menu (`slot: 'plus-menu'`) */
+  onMenuAction?: (ctx: VibecoolMenuActionContext) => void | Promise<void>;
   /** Set true if the tool renders extra details when ctx.expanded is true */
   expandable?: boolean;
   /** Optional dedicated single-line renderer for compact mode */

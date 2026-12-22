@@ -14,6 +14,7 @@ import {
   type FileAttachment,
   type ServerEvent,
   type UserMessageSegment,
+  type VibecoolSlot,
 } from './types.ts';
 import type { VibecoolsManager } from './vibecools-manager.ts';
 
@@ -379,11 +380,34 @@ export default function toggleVibecools(ctx) {
     }
 
     if (req.method === 'GET' && route === '/tools') {
+      const settings = vibecools.getSettings();
       sendJson(res, 200, {
         tools: vibecools.listTools(),
-        order: vibecools.getSettings().order,
+        order: settings.order,
+        slots: settings.slots,
         history: vibecools.getHistory(30),
       });
+      return true;
+    }
+
+    if (req.method === 'POST' && route === '/tools/slot') {
+      try {
+        const body = await readJsonBody<{ toolId?: string; slot?: VibecoolSlot }>(req);
+        if (
+          !body.toolId ||
+          (body.slot !== 'none' &&
+            body.slot !== 'dock' &&
+            body.slot !== 'above-composer' &&
+            body.slot !== 'plus-menu')
+        ) {
+          sendJson(res, 400, { ok: false, error: 'Invalid toolId or slot' });
+          return true;
+        }
+        const settings = vibecools.saveSlot(body.toolId, body.slot);
+        sendJson(res, 200, { ok: true, slots: settings.slots });
+      } catch {
+        sendJson(res, 400, { ok: false });
+      }
       return true;
     }
 

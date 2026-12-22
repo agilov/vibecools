@@ -12,15 +12,17 @@ import {
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ViteDevServer } from 'vite';
-import type { VibecoolHistoryEntry, VibecoolMeta } from './types.ts';
+import type { VibecoolHistoryEntry, VibecoolMeta, VibecoolSlot } from './types.ts';
 
 const SCOPES: Array<'local' | 'shared'> = ['shared', 'local'];
 const TOOL_FILE_RE = /^(.+)\.tool\.(tsx|ts|jsx|js)$/;
 const SERVER_EXTS = ['.server.ts', '.server.mts', '.server.js', '.server.mjs'];
 const MAX_HISTORY = 100;
+const VALID_SLOTS = new Set<VibecoolSlot>(['none', 'dock', 'above-composer', 'plus-menu']);
 
 export interface VibecoolsSettings {
   order: string[];
+  slots: Record<string, VibecoolSlot>;
 }
 
 export class VibecoolsManager {
@@ -37,21 +39,28 @@ export class VibecoolsManager {
 
   getSettings(): VibecoolsSettings {
     try {
-      if (!existsSync(this.settingsPath)) return { order: [] };
+      if (!existsSync(this.settingsPath)) return { order: [], slots: {} };
       const parsed = JSON.parse(readFileSync(this.settingsPath, 'utf8')) as Partial<VibecoolsSettings>;
+      const slots: Record<string, VibecoolSlot> = {};
+      if (parsed.slots && typeof parsed.slots === 'object') {
+        for (const [k, v] of Object.entries(parsed.slots)) {
+          if (typeof k === 'string' && VALID_SLOTS.has(v as VibecoolSlot)) {
+            slots[k] = v as VibecoolSlot;
+          }
+        }
+      }
       return {
         order: Array.isArray(parsed.order)
           ? parsed.order.filter((id): id is string => typeof id === 'string')
           : [],
+        slots,
       };
     } catch {
-      return { order: [] };
+      return { order: [], slots: {} };
     }
   }
 
-  saveOrder(order: string[]): VibecoolsSettings {
-    const cleaned = Array.from(new Set(order.filter((id) => typeof id === 'string' && id.length > 0)));
-    const next: VibecoolsSettings = { order: cleaned };
+  private writeSettings(next: VibecoolsSettings): VibecoolsSettings {
     try {
       mkdirSync(path.dirname(this.settingsPath), { recursive: true });
       const tmp = `${this.settingsPath}.tmp`;
@@ -61,6 +70,21 @@ export class VibecoolsManager {
       // ignore write errors
     }
     return next;
+  }
+
+  saveOrder(order: string[]): VibecoolsSettings {
+    const cleaned = Array.from(new Set(order.filter((id) => typeof id === 'string' && id.length > 0)));
+    const prev = this.getSettings();
+    return this.writeSettings({ ...prev, order: cleaned });
+  }
+
+  saveSlot(toolId: string, slot: VibecoolSlot): VibecoolsSettings {
+    const prev = this.getSettings();
+    const nextSlots: Record<string, VibecoolSlot> = { ...prev.slots };
+    if (VALID_SLOTS.has(slot)) {
+      nextSlots[toolId] = slot;
+    }
+    return this.writeSettings({ ...prev, slots: nextSlots });
   }
 
   getBaseDir(): string {

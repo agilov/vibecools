@@ -41,6 +41,7 @@ import {
   type UsageInfo,
   type UserMessageSegment,
   type VibecoolMeta,
+  type VibecoolSlot,
 } from '../core/types';
 import { apiFetch, apiUrl } from './api';
 import { ActivityGroup } from './components/ActivityGroup';
@@ -57,7 +58,9 @@ import {
   ToolsPanel,
   getLatestVibecools,
   isVibecoolsRegistryLoaded,
+  resolveToolSlot,
   subscribeVibecoolsRegistry,
+  type LoadedVibecool,
 } from './components/ToolsPanel';
 
 const IS_MAC =
@@ -442,10 +445,93 @@ export function DevToolsChatApp() {
   }, [activeView]);
   const [hasNewTool, setHasNewTool] = useState(false);
   const [highlightedToolId, setHighlightedToolId] = useState<string | null>(null);
+  const [allTools, setAllTools] = useState<LoadedVibecool[]>(() => getLatestVibecools());
+  const [toolSlots, setToolSlots] = useState<Record<string, VibecoolSlot>>({});
+  const [newToolToast, setNewToolToast] = useState<{
+    toolId: string;
+    title: string;
+    description?: string;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastPausedRef = useRef(false);
   const activeViewRef = useRef<'chat' | 'tools'>(activeView);
   activeViewRef.current = activeView;
   const knownToolIdsRef = useRef<Set<string>>(
     new Set(getLatestVibecools().map((t) => t.meta.id)),
+  );
+
+  const scheduleHideNewToolToast = useCallback((ms: number) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => {
+      if (!toastPausedRef.current) {
+        setNewToolToast(null);
+      }
+    }, ms);
+  }, []);
+
+  const handlePauseNewToolToast = useCallback(
+    (paused: boolean) => {
+      toastPausedRef.current = paused;
+      if (paused) {
+        if (toastTimerRef.current) {
+          window.clearTimeout(toastTimerRef.current);
+          toastTimerRef.current = null;
+        }
+      } else {
+        scheduleHideNewToolToast(2000);
+      }
+    },
+    [scheduleHideNewToolToast],
+  );
+
+  // Load persisted slot pins from .vibecools/local/settings.json
+  useEffect(() => {
+    apiFetch('/tools')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { slots?: Record<string, VibecoolSlot> } | null) => {
+        if (data?.slots && typeof data.slots === 'object') {
+          setToolSlots(data.slots);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const handleSlotChange = useCallback((toolId: string, slot: VibecoolSlot) => {
+    setToolSlots((prev) => ({ ...prev, [toolId]: slot }));
+    void apiFetch('/tools/slot', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ toolId, slot }),
+    });
+  }, []);
+
+  const handleOpenTools = useCallback((toolId?: string) => {
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setNewToolToast(null);
+    setHasNewTool(false);
+    setThreadsOpen(false);
+    if (toolId) {
+      setHighlightedToolId(toolId);
+      setActiveView('tools');
+    } else {
+      setActiveView((prev) => (prev === 'tools' ? 'chat' : 'tools'));
+    }
+  }, []);
+
+  const dockSlotTools = useMemo(
+    () => allTools.filter((t) => t.definition && resolveToolSlot(t, toolSlots) === 'dock'),
+    [allTools, toolSlots],
+  );
+  const aboveComposerTools = useMemo(
+    () => allTools.filter((t) => t.definition && resolveToolSlot(t, toolSlots) === 'above-composer'),
+    [allTools, toolSlots],
+  );
+  const plusMenuTools = useMemo(
+    () => allTools.filter((t) => t.definition && resolveToolSlot(t, toolSlots) === 'plus-menu'),
+    [allTools, toolSlots],
   );
 
   // Detect newly created Vibecools tools live (and across Vite full-reloads via sessionStorage)
@@ -465,23 +551,17 @@ export function DevToolsChatApp() {
 
       if (activeViewRef.current !== 'tools') {
         setHasNewTool(true);
-        try {
-          window.parent?.postMessage(
-            {
-              type: 'vibetools:new-tool-toast',
-              toolId: newest.meta.id,
-              title: newest.definition?.title || newest.meta.id,
-              description: newest.definition?.description || '',
-            },
-            window.location.origin,
-          );
-        } catch {
-          // ignore
-        }
+        setNewToolToast({
+          toolId: newest.meta.id,
+          title: newest.definition?.title || newest.meta.id,
+          description: newest.definition?.description || '',
+        });
+        scheduleHideNewToolToast(5000);
       }
     };
 
     const handleInitial = (initialTools: ReturnType<typeof getLatestVibecools>) => {
+      setAllTools(initialTools);
       try {
         const stored = sessionStorage.getItem(KNOWN_KEY);
         if (stored) {
@@ -501,13 +581,14 @@ export function DevToolsChatApp() {
     }
 
     return subscribeVibecoolsRegistry((nextTools, isInitial) => {
+      setAllTools(nextTools);
       if (isInitial) {
         handleInitial(nextTools);
       } else {
         notifyIfNew(nextTools, knownToolIdsRef.current);
       }
     });
-  }, []);
+  }, [scheduleHideNewToolToast]);
   const [activeThreadId, setActiveThreadId] = useState<string | null>(() => readStoredThreadId());
   const [threads, setThreads] = useState<ThreadSummary[]>([]);
   const [threadsOpen, setThreadsOpen] = useState(false);
@@ -850,9 +931,18 @@ export function DevToolsChatApp() {
       }
 
       if (e.key === 'Escape' && !e.defaultPrevented && !threadsOpen && !pendingDeleteThread) {
-        // Don't fold if any popover, autocomplete listbox, or confirmation dialog is open
+        if (activeView === 'tools') {
+          const innerOverlay = document.querySelector(
+            '[role="menu"], [role="listbox"], [role="alertdialog"]',
+          );
+          if (innerOverlay) return;
+          e.preventDefault();
+          setActiveView('chat');
+          return;
+        }
+        // Don't fold if any popover, dialog, autocomplete listbox, or confirmation dialog is open
         const openOverlay = document.querySelector(
-          '[role="menu"], [role="listbox"], [role="alertdialog"]',
+          '[role="menu"], [role="listbox"], [role="alertdialog"], [role="dialog"]',
         );
         if (openOverlay) return;
         try {
@@ -864,7 +954,7 @@ export function DevToolsChatApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [threadsOpen, pendingDeleteThread]);
+  }, [threadsOpen, pendingDeleteThread, activeView]);
 
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
@@ -1569,15 +1659,34 @@ export function DevToolsChatApp() {
           );
         })()}
 
-        {activeView === 'tools' ? (
-          <ToolsPanel
-            onNewTool={handleNewTool}
-            onEditTool={handleEditTool}
-            onFixToolError={handleFixToolError}
-            highlightedToolId={highlightedToolId}
-            onClearHighlight={() => setHighlightedToolId(null)}
-          />
-        ) : needsProviderOnboarding && (isEmptySession || showOnboardingOverride) ? (
+        {activeView === 'tools' && (
+          <div
+            className="vc-popover-backdrop"
+            role="presentation"
+            onClick={() => setActiveView('chat')}
+          >
+            <div
+              className="vc-popover-sheet"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Vibecools Tools"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <ToolsPanel
+                onNewTool={handleNewTool}
+                onEditTool={handleEditTool}
+                onFixToolError={handleFixToolError}
+                highlightedToolId={highlightedToolId}
+                onClearHighlight={() => setHighlightedToolId(null)}
+                onClose={() => setActiveView('chat')}
+                slots={toolSlots}
+                onSlotChange={handleSlotChange}
+              />
+            </div>
+          </div>
+        )}
+
+        {needsProviderOnboarding && (isEmptySession || showOnboardingOverride) ? (
           <div className="dt-welcome-stage">
             <div className="dt-welcome-inner">
               <ProviderOnboarding
@@ -1623,6 +1732,16 @@ export function DevToolsChatApp() {
                 onEffortChange={(id) => void handleEffortChange(id)}
                 onProviderChange={(id) => void handleProviderChange(id)}
                 onWarmup={handleWarmup}
+                toolsOpen={activeView === 'tools'}
+                toolsCount={allTools.length}
+                hasNewTool={hasNewTool}
+                newToolToast={newToolToast}
+                dockSlotTools={dockSlotTools}
+                aboveComposerTools={aboveComposerTools}
+                plusMenuTools={plusMenuTools}
+                onOpenTools={handleOpenTools}
+                onPauseNewToolToast={handlePauseNewToolToast}
+                onFixToolError={handleFixToolError}
               />
             </div>
           </div>
@@ -1737,6 +1856,16 @@ export function DevToolsChatApp() {
                 onModelChange={handleModelChange}
                 onEffortChange={(id) => void handleEffortChange(id)}
                 onWarmup={handleWarmup}
+                toolsOpen={activeView === 'tools'}
+                toolsCount={allTools.length}
+                hasNewTool={hasNewTool}
+                newToolToast={newToolToast}
+                dockSlotTools={dockSlotTools}
+                aboveComposerTools={aboveComposerTools}
+                plusMenuTools={plusMenuTools}
+                onOpenTools={handleOpenTools}
+                onPauseNewToolToast={handlePauseNewToolToast}
+                onFixToolError={handleFixToolError}
               />
             </div>
           </ThreadPrimitive.Root>

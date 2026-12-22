@@ -324,6 +324,10 @@ export default defineTool({
   title: 'Short Title',
   description: 'One-line description',
   category: 'UI', // Keep total categories <= 5 (e.g. UI, Auth, Data, Network, Debug)
+  // Optional chat slot placement (user can also pin/unpin any tool in the UI):
+  // slot: 'dock' (compact popover chip next to Tools button) | 'above-composer' (live bar above input) | 'plus-menu' (item in composer '+' menu)
+  // slotLabel: 'Theme', // Optional short label for chip / + menu item
+  // onMenuAction(ctx) { ctx.insertText('...'); }, // Optional direct action for 'plus-menu' slot
   render(ctx) {
     // ctx.page: { window, document, querySelector, querySelectorAll, reload, emit }
     // ctx.server: { call(actionName, payload) } -> invokes .server.ts export

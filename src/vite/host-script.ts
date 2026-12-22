@@ -102,9 +102,6 @@ export function getHostPickerScript(sessionToken: string): string {
     const origHtmlPaddingRight = document.documentElement.style.paddingRight;
     const origHtmlTransition = document.documentElement.style.transition;
 
-    const TOOLS_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/></svg>';
-    const CHAT_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>';
-
     const DOCK_ICONS = {
       float: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><rect x="12" y="12" width="6" height="6" rx="1"/></svg>',
       left: '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></svg>',
@@ -1072,101 +1069,6 @@ export function getHostPickerScript(sessionToken: string): string {
         return { btn, iconWrap };
       };
 
-      const { btn: toolsBtn, iconWrap: toolsIconWrap } = makeHeaderBtn(
-        'tools-btn',
-        'Tools',
-        '<span class="vv-tools-svg" style="display:inline-flex;align-items:center;justify-content:center;">' + TOOLS_ICON + '</span>',
-      );
-      const toolsSvgEl = toolsIconWrap.querySelector('.vv-tools-svg');
-      const toolsDot = document.createElement('span');
-      toolsDot.className = 'vv-hdr-dot';
-      toolsDot.setAttribute('data-vite-claude-picker', 'tools-dot');
-      toolsIconWrap.appendChild(toolsDot);
-      const newToolToastEl = document.createElement('button');
-      newToolToastEl.type = 'button';
-      newToolToastEl.className = 'vv-new-tool-toast';
-      newToolToastEl.setAttribute('data-vite-claude-picker', 'new-tool-toast');
-      let activeToastToolId = null;
-      let toastTimer = null;
-      let toastHovered = false;
-
-      const hideNewToolToast = () => {
-        if (toastTimer) {
-          clearTimeout(toastTimer);
-          toastTimer = null;
-        }
-        activeToastToolId = null;
-        newToolToastEl.style.display = 'none';
-        toolsBtn.removeAttribute('data-new-tool-pulse');
-      };
-
-      const scheduleHideToast = (ms) => {
-        if (toastTimer) clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => {
-          if (!toastHovered) hideNewToolToast();
-        }, ms);
-      };
-
-      const showNewToolToast = (toolId, title, description) => {
-        activeToastToolId = toolId;
-        newToolToastEl.innerHTML = '';
-        const head = document.createElement('span');
-        head.className = 'vv-new-tool-toast-head';
-        const nameEl = document.createElement('span');
-        nameEl.textContent = title || toolId;
-        const tagEl = document.createElement('span');
-        tagEl.className = 'vv-new-tool-toast-tag';
-        tagEl.textContent = 'New tool →';
-        head.appendChild(nameEl);
-        head.appendChild(tagEl);
-        newToolToastEl.appendChild(head);
-        if (description) {
-          const desc = document.createElement('span');
-          desc.className = 'vv-new-tool-toast-desc';
-          desc.textContent = description;
-          newToolToastEl.appendChild(desc);
-        }
-        newToolToastEl.style.display = 'flex';
-        toolsBtn.setAttribute('data-new-tool-pulse', 'true');
-        scheduleHideToast(5000);
-      };
-
-      newToolToastEl.addEventListener('mouseenter', () => {
-        toastHovered = true;
-        if (toastTimer) {
-          clearTimeout(toastTimer);
-          toastTimer = null;
-        }
-      });
-      newToolToastEl.addEventListener('mouseleave', () => {
-        toastHovered = false;
-        scheduleHideToast(2000);
-      });
-      newToolToastEl.addEventListener('pointerdown', (e) => e.stopPropagation());
-      newToolToastEl.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const tid = activeToastToolId;
-        hideNewToolToast();
-        try {
-          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage(
-            { type: 'vibetools:open-tool', toolId: tid },
-            HOST_ORIGIN,
-          );
-        } catch {}
-      });
-
-      toolsBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const tid = activeToastToolId;
-        hideNewToolToast();
-        try {
-          iframeEl && iframeEl.contentWindow && iframeEl.contentWindow.postMessage(
-            tid ? { type: 'vibetools:open-tool', toolId: tid } : { type: 'vibetools:toggle-tools-view' },
-            HOST_ORIGIN,
-          );
-        } catch {}
-      });
-
       const { btn: newThreadBtn } = makeHeaderBtn(
         'new-thread-btn',
         'New chat',
@@ -1255,35 +1157,19 @@ export function getHostPickerScript(sessionToken: string): string {
         try {
           if (!e.data) return;
           if (iframeEl && e.source !== iframeEl.contentWindow) return;
-          if (e.data.type === 'vibetools:new-tool-toast') {
-            if (!shellState.minimized && !shellState.folded) {
-              showNewToolToast(e.data.toolId, e.data.title, e.data.description);
-            }
-            return;
-          }
           if (e.data.type !== 'vibetools:threads-badge') return;
           const mode = e.data.headerMode || 'static'; // 'static' | 'single' | 'multi'
-          const inTools = Boolean(e.data.toolsViewOpen);
-          if (inTools) hideNewToolToast();
-          titleGroup.setAttribute('data-mode', inTools ? 'static' : mode);
-          titleGroup.setAttribute('data-open', !inTools && e.data.popoverOpen ? 'true' : 'false');
+          titleGroup.setAttribute('data-mode', mode);
+          titleGroup.setAttribute('data-open', e.data.popoverOpen ? 'true' : 'false');
           if (!headerRenameActive) {
-            titleTextEl.textContent = inTools
-              ? 'Tools'
-              : mode !== 'static' && e.data.activeTitle
+            titleTextEl.textContent =
+              mode !== 'static' && e.data.activeTitle
                 ? e.data.activeTitle
                 : 'Vibecools';
           }
-          titleChevron.style.display = !inTools && mode === 'multi' ? 'inline-flex' : 'none';
-          singleActionsWrap.style.display = !inTools && mode === 'single' ? 'grid' : 'none';
-          newThreadBtn.style.display = !inTools && e.data.showNewBtn ? 'inline-flex' : 'none';
-          toolsBtn.setAttribute('data-active', inTools ? 'true' : 'false');
-          toolsBtn.setAttribute('data-view', inTools ? 'tools' : 'chat');
-          toolsBtn.setAttribute('aria-label', inTools ? 'Chat' : 'Tools');
-          if (toolsSvgEl) toolsSvgEl.innerHTML = inTools ? CHAT_ICON : TOOLS_ICON;
-          const toolsLabel = toolsBtn.querySelector('.vv-hdr-btn-label');
-          if (toolsLabel) toolsLabel.textContent = inTools ? 'Chat' : 'Tools';
-          toolsDot.style.display = !inTools && e.data.hasNewTool ? 'block' : 'none';
+          titleChevron.style.display = mode === 'multi' ? 'inline-flex' : 'none';
+          singleActionsWrap.style.display = mode === 'single' ? 'grid' : 'none';
+          newThreadBtn.style.display = e.data.showNewBtn ? 'inline-flex' : 'none';
           if (e.data.waitingCount > 0) {
             threadsBadgeDot.style.display = 'block';
             threadsBadgeDot.style.background = '#f59e0b';
@@ -1296,7 +1182,6 @@ export function getHostPickerScript(sessionToken: string): string {
         } catch {}
       });
 
-      headerActions.appendChild(toolsBtn);
       headerActions.appendChild(newThreadBtn);
       headerActions.appendChild(dockBtn);
       headerActions.appendChild(minBtn);
@@ -1420,7 +1305,6 @@ export function getHostPickerScript(sessionToken: string): string {
 
       shellEl.appendChild(dragBar);
       shellEl.appendChild(dockMenu);
-      shellEl.appendChild(newToolToastEl);
       shellEl.appendChild(iframeEl);
 
       // 8-direction resize handles

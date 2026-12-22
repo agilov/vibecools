@@ -56,8 +56,8 @@ test.describe('Standalone CLI Proxy & Pre-built Panel', () => {
       const frame = page.frameLocator('iframe[data-vite-claude-picker="iframe"]');
       await expect(frame.locator('.dt-shell')).toBeVisible({ timeout: 15_000 });
 
-      // Switch to Tools tab and verify dynamically transpiled .vibecools tools render inside the pre-built panel
-      await page.locator('[data-vite-claude-picker="tools-btn"]').click();
+      // Open Tools popover and verify dynamically transpiled .vibecools tools render inside the pre-built panel
+      await frame.getByTestId('tools-btn').click();
       await expect(frame.locator('.vc-panel')).toBeVisible({ timeout: 10_000 });
       await expect(frame.locator('.vc-compact-tile, .vc-card').first()).toBeVisible({ timeout: 10_000 });
     } finally {

@@ -10,6 +10,7 @@ import {
 } from 'react';
 import {
   AlertTriangle,
+  Check,
   ChevronDown,
   ChevronUp,
   Globe,
@@ -17,13 +18,15 @@ import {
   Lock,
   MoreHorizontal,
   Pencil,
+  Pin,
   Plus,
   Server,
   Sparkles,
   Trash2,
   Wrench,
+  X,
 } from 'lucide-react';
-import type { VibecoolMeta } from '../../core/types';
+import type { VibecoolMeta, VibecoolSlot } from '../../core/types';
 import { apiFetch, apiUrl } from '../api';
 import {
   VIBECOOL_UI,
@@ -167,7 +170,17 @@ class ToolErrorBoundary extends Component<ToolErrorBoundaryProps, ToolErrorBound
   }
 }
 
-function createToolContext(meta: VibecoolMeta, expanded: boolean): VibecoolContext {
+export function resolveToolSlot(
+  tool: LoadedVibecool,
+  slotOverrides?: Record<string, VibecoolSlot>,
+): VibecoolSlot {
+  if (slotOverrides && Object.prototype.hasOwnProperty.call(slotOverrides, tool.meta.id)) {
+    return slotOverrides[tool.meta.id];
+  }
+  return tool.definition?.slot ?? 'none';
+}
+
+export function createToolContext(meta: VibecoolMeta, expanded: boolean): VibecoolContext {
   const getHostWindow = (): Window | null => {
     try {
       return window.parent && window.parent !== window ? window.parent : null;
@@ -350,6 +363,119 @@ function ExpandableToolBody({
     </div>
   );
 }
+export function VibecoolRenderer({
+  meta,
+  definition,
+  expanded = false,
+  compactMode = false,
+  onFixToolError,
+}: {
+  meta: VibecoolMeta;
+  definition: VibecoolDefinition;
+  expanded?: boolean;
+  compactMode?: boolean;
+  onFixToolError?: (meta: VibecoolMeta, errorText: string) => void;
+}) {
+  const ctx = useMemo(() => createToolContext(meta, expanded), [meta, expanded]);
+  return (
+    <ToolErrorBoundary
+      toolId={meta.id}
+      meta={meta}
+      onFixWithAgent={onFixToolError ?? (() => {})}
+    >
+      <>{compactMode && definition.compact ? definition.compact(ctx) : definition.render(ctx)}</>
+    </ToolErrorBoundary>
+  );
+}
+
+const SLOT_OPTIONS: Array<{ id: VibecoolSlot; label: string; hint: string }> = [
+  { id: 'none', label: 'Tools panel only', hint: 'Not pinned to chat' },
+  { id: 'dock', label: 'Quick chip', hint: 'Popover chip next to Tools' },
+  { id: 'above-composer', label: 'Bar above input', hint: 'Live strip above composer' },
+  { id: 'plus-menu', label: 'Inside + menu', hint: 'Action in composer + menu' },
+];
+
+function SlotPinButton({
+  toolId,
+  currentSlot,
+  onChange,
+}: {
+  toolId: string;
+  currentSlot: VibecoolSlot;
+  onChange?: (toolId: string, slot: VibecoolSlot) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) {
+        setOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey, true);
+    };
+  }, [open]);
+
+  if (!onChange) return null;
+  const isPinned = currentSlot !== 'none';
+
+  return (
+    <div className="vc-pin-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className="vc-icon-btn vc-pin-btn"
+        data-pinned={isPinned}
+        title={isPinned ? `Pinned to: ${currentSlot} (click to change)` : 'Pin tool to chat slot'}
+        aria-label="Pin tool to chat slot"
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+      >
+        <Pin size={12} />
+      </button>
+      {open && (
+        <div className="vc-slot-menu" role="menu" onClick={(e) => e.stopPropagation()}>
+          <div className="vc-slot-menu-title">Chat slot</div>
+          {SLOT_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={currentSlot === opt.id}
+              className="vc-slot-menu-item"
+              data-selected={currentSlot === opt.id}
+              onClick={() => {
+                onChange(toolId, opt.id);
+                setOpen(false);
+              }}
+            >
+              <span className="vc-slot-menu-item-text">
+                <span className="vc-slot-menu-label">{opt.label}</span>
+                <span className="vc-slot-menu-hint">{opt.hint}</span>
+              </span>
+              {currentSlot === opt.id && <Check size={12} className="vc-slot-menu-check" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 interface ToolsPanelProps {
   onNewTool: () => void;
   onEditTool: (meta: VibecoolMeta) => void;
@@ -357,6 +483,9 @@ interface ToolsPanelProps {
   onToolsCountChange?: (count: number) => void;
   highlightedToolId?: string | null;
   onClearHighlight?: () => void;
+  onClose?: () => void;
+  slots?: Record<string, VibecoolSlot>;
+  onSlotChange?: (toolId: string, slot: VibecoolSlot) => void;
 }
 
 export function ToolsPanel({
@@ -366,6 +495,9 @@ export function ToolsPanel({
   onToolsCountChange,
   highlightedToolId,
   onClearHighlight,
+  onClose,
+  slots,
+  onSlotChange,
 }: ToolsPanelProps) {
   const [items, setItems] = useState<LoadedVibecool[]>(() => latestRegistry);
   const [order, setOrder] = useState<string[]>([]);
@@ -578,10 +710,23 @@ export function ToolsPanel({
           )}
         </div>
 
-        <button type="button" className="vc-new-btn" onClick={onNewTool}>
-          <Plus size={13} />
-          <span>New tool</span>
-        </button>
+        <div className="vc-toolbar-right">
+          <button type="button" className="vc-new-btn" onClick={onNewTool}>
+            <Plus size={13} />
+            <span>New tool</span>
+          </button>
+          {onClose && (
+            <button
+              type="button"
+              className="vc-close-btn"
+              onClick={onClose}
+              title="Close Tools (Esc)"
+              aria-label="Close tools"
+            >
+              <X size={14} />
+            </button>
+          )}
+        </div>
       </div>
 
       {filteredItems.length === 0 ? (
@@ -677,6 +822,8 @@ export function ToolsPanel({
                 }
               : {};
 
+            const effectiveSlot = resolveToolSlot(item, slots);
+
             if (!isOpen) {
               return (
                 <div
@@ -698,15 +845,22 @@ export function ToolsPanel({
                       </span>
                       <span className="vc-compact-label">{definition.title}</span>
                     </span>
-                    <button
-                      type="button"
-                      className="vc-icon-btn vc-compact-more"
-                      title={`${definition.title} — show panel & options`}
-                      aria-label={`Show ${definition.title} panel`}
-                      onClick={() => toggleToolOpen(meta.id)}
-                    >
-                      <MoreHorizontal size={13} />
-                    </button>
+                    <span className="vc-compact-head-actions">
+                      <SlotPinButton
+                        toolId={meta.id}
+                        currentSlot={effectiveSlot}
+                        onChange={onSlotChange}
+                      />
+                      <button
+                        type="button"
+                        className="vc-icon-btn vc-compact-more"
+                        title={`${definition.title} — show panel & options`}
+                        aria-label={`Show ${definition.title} panel`}
+                        onClick={() => toggleToolOpen(meta.id)}
+                      >
+                        <MoreHorizontal size={13} />
+                      </button>
+                    </span>
                   </div>
                   <div className="vc-compact-controls">
                     <ExpandableToolBody
@@ -759,6 +913,11 @@ export function ToolsPanel({
                     </div>
                   </div>
                   <div className="vc-card-actions">
+                    <SlotPinButton
+                      toolId={meta.id}
+                      currentSlot={effectiveSlot}
+                      onChange={onSlotChange}
+                    />
                     <button
                       type="button"
                       className="vc-icon-btn vc-icon-btn-danger"
